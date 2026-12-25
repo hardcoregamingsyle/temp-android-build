@@ -5,8 +5,9 @@
     python fetch_for_app.py --get finders   the better last layer against automatic sticker buttons
 
 Fetching is done on the owner's say-so only. Every file comes from its makers' own page at a fixed
-version and must match its checksum, or it is thrown away. Files that are already here stay as they
-are. Weights are read later as plain numbers, never as code; the code files are listed as such. The
+version and must match its checksum, or it is thrown away. Two files that lie on Google Drive have
+other addresses as well, for when Drive is busy: public copies of exactly the same bytes (the
+checksum is the proof). Files that are already here stay as they are. Weights are read later as plain numbers, never as code; the code files are listed as such. The
 one package goes into the Python this is started with, which must be the project's own (.venv).
 """
 from __future__ import annotations
@@ -58,9 +59,12 @@ GROUPS = {
          "sha256:fc3c493d68e89cc31ef488c803d5d7dd2f3190fb570598faa49fef69be8e5e70", "torchvision's small DeepLab (BSD)"),
         ("weights/people/ormbg.pth", f"{FACE}/schirrmacher/ormbg/resolve/6253b318240ef7a8670017b88d242f9f87f5abeb/models/ormbg.pth", 176.7,
          "sha256:a82310f5504d71b020efdf317c5df6ec40aabfba0caee39a8cfc8a9e07a46de8", "Open RMBG, a background remover (Apache-2.0)"),
-        ("weights/finders/u2net.pth", DRIVE + "1ao1ovG1Qtx4b7EoskHXmi2E9rp5CHLcZ", 176.3,
+        ("weights/finders/u2net.pth", (DRIVE + "1ao1ovG1Qtx4b7EoskHXmi2E9rp5CHLcZ", f"{FACE}/Carve/u2net-universal/resolve/main/full_weights.pth",
+                                       f"{FACE}/netradrishti/u2net-saliency/resolve/main/models/u2net.pth"), 176.3,
          "sha256:10025a17f49cd3208afc342b589890e402ee63123d6f2d289a4a0903695cce58", "U2-Net (Apache-2.0, the link in its makers' own notes)"),
-        ("weights/finders/isnet-general-use.pth", DRIVE + "1XHIzgTzY5BQHw140EDIgwIb53K659ENH", 176.6,
+        ("weights/finders/isnet-general-use.pth", (DRIVE + "1XHIzgTzY5BQHw140EDIgwIb53K659ENH",
+                                                   f"{FACE}/NimaBoscarino/IS-Net_DIS-general-use/resolve/main/isnet-general-use.pth",
+                                                   f"{FACE}/ClockZinc/IS-NET_pth/resolve/main/isnet-general-use.pth"), 176.6,
          "sha256:9e1aafea58f0b55d0c35077e0ceade6ba1ba2bce372fd4f8f77215391f3fac13", "IS-Net (Apache-2.0, the link in its makers' own notes)"),
         ("weights/crowd/eomt/config.json", f"{EOMT}/config.json", 0.01,
          "sha256:de222958bcd41d63e57059ffb42bfedbe6dddc6f8ac61529af8558e86667d2cc", "EoMT's description"),
@@ -101,16 +105,20 @@ def install(package):
         raise OSError("pip could not install it")
 
 
-def fetch(target, address, want):
-    """The file at its place, after a few tries if need be, or an error and nothing kept."""
+def fetch(target, addresses, want):
+    """The file at its place, from the first address that has it, after a few tries if need be; or an error and nothing kept."""
+    addresses = (addresses,) if isinstance(addresses, str) else addresses
     for pause in (*PAUSES, None):
-        try:
-            return fetch_once(target, address, want)
-        except (OSError, HTTPException) as error:
-            if pause is None:
-                raise OSError(str(error) or type(error).__name__) from error
-            print(f"               {str(error) or type(error).__name__}; trying again in {pause} s", flush=True)
-            time.sleep(pause)
+        for address in addresses:
+            try:
+                return fetch_once(target, address, want)
+            except (OSError, HTTPException) as error:
+                why = f"{address.split('/')[2]}: {str(error) or type(error).__name__}"
+                print(f"               {why}", flush=True)
+        if pause is None:
+            raise OSError("no address had it; the last one said " + why)
+        print(f"               trying again in {pause} s", flush=True)
+        time.sleep(pause)
 
 
 def fetch_once(target, address, want):

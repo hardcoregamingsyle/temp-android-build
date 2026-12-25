@@ -57,7 +57,7 @@ FULL = dict(limit=2.0, plain=1.0, reframe=True, busiest=8.0, looks=2)
 LAYERS = (
     (("g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "ormbg", "u2netp", "u2net", "isnet", "eomt", "tracer", "inspyrenet"),
      dict(steps=1100, even=True, **FULL), 1.75),
-    (("u2netp", "u2net", "isnet"), dict(steps=400, **FULL), 0.75),
+    (("u2netp", "u2net", "isnet"), dict(steps=120, even=True, **FULL), 0.23),
     (("u2netp",), dict(steps=150, limit=2.0, plain=1.0), 0.05),
 )
 SMALL_LAYER = LAYERS[-1][1]
