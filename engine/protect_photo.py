@@ -284,11 +284,13 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
     out = cloaker.image()
     layer = "left out"
     if finder_steps:
-        second = time.time()
+        second, reached = time.time(), 0.02 + main_share
 
         def finishing(step, total):
+            nonlocal reached
             left = (time.time() - second) / max(1, step) * (total - step)
-            tell(0.02 + main_share + (0.97 - main_share) * step / total, f"Finishing: step {step} of {total}", eta=left)
+            reached = max(reached, 0.02 + main_share + (0.97 - main_share) * step / total)  # (a second try starts over; the bar stays where it was)
+            tell(reached, f"Finishing: step {step} of {total}", eta=left)
 
         tell(0.02 + main_share, "Finishing", force=True)
         free = untouched_parts(level, zones, rgb.shape) if level == "clean" else None
@@ -296,6 +298,7 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
         if names != SMALL_TEAM:  # should the full layer fail (too little memory, a broken file), the small one still can
             ways.append((SMALL_TEAM, SMALL_LAYER))
         for team, how in ways:
+            second = time.time()
             try:
                 eyes = finder if team == SMALL_TEAM else finder_team(team)
                 out = finder_pass.practise(rgb, out, you, eyes, **how, free=free, most=face_ceiling(level, zones, rgb.shape), seed=seed, progress=finishing)

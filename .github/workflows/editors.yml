@@ -85,13 +85,13 @@ jobs:
       - name: Spoil the inner copy
         run: |
           mkdir -p out hidden && cd engine
+          trap 'cp -r ../hidden/. ../out/' EXIT  # what is finished is kept, also when a later line fails
           jq -r '.[]' <<< "$HIDE" | while read -r line; do
             read -r -a words <<< "$line"
             if [ "${words[0]}" = on ]; then words=("on=../results/real/$ONLY" "${words[@]:1}"); fi
             echo "== $(date -u +%H:%M:%S) ${words[*]}"
             nice -n 10 python -u tests/editor_hide.py ../hidden photo="$PHOTO" threads=4 "${words[@]}" < /dev/null
           done
-          cp -r ../hidden/. ../out/
         env:
           HIDE: ${{ toJSON(matrix.job.hide) }}
           PHOTO: ${{ matrix.job.photo }}
@@ -99,13 +99,16 @@ jobs:
           PYTHONWARNINGS: ignore
           OMP_NUM_THREADS: "4"
       - name: What do the inner copies still show?
+        if: ${{ !cancelled() }}
         run: |
           cd engine
           runs=()
           if [ -n "$ONLY" ]; then runs+=("../results/real/$ONLY"); fi
-          for run in ../hidden/*/; do runs+=("$run"); done
-          python -u tests/editor_copy.py "${runs[@]}" threads=4 out=../out
+          for run in ../hidden/*/; do if [ -f "$run/results.json" ]; then runs+=("$run"); fi; done
+          # shellcheck disable=SC2086  # EXAM is a list of name=value settings
+          python -u tests/editor_copy.py "${runs[@]}" threads=4 out=../out $EXAM
         env:
+          EXAM: ${{ matrix.job.exam }}
           ONLY: ${{ matrix.job.only }}
           PYTHONWARNINGS: ignore
           OMP_NUM_THREADS: "4"

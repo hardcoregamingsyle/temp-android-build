@@ -2,6 +2,7 @@
 
     python editor_copy.py <run folder> [<run folder> ...] out=<folder> [threads=4] [longest=768]
                           [readers=sd,sdxl,flux1,flux2,qwen] [travels="nothing,app upload,..."]
+                          [whole=1]
 
 A run folder holds photoN_protected.png and results.json. Every picture, and the untouched photo
 with it, goes through each travel, then through every reader (cloak/real/editors.py), and is
@@ -9,7 +10,9 @@ painted back from the inner copy at once. Nothing is edited in between: this is 
 tool starts from. Then the face recognisers of face_layer.py say whether it still shows the person
 of the untouched photo (each in all its ways; the reading that is worst for you counts).
 
-`longest`: the photo's longest side when the tool reads it. Only the part round the face is read.
+`longest`: the photo's longest side when the tool reads it. Only the part round the face is read,
+because that is four times quicker; whole=1 reads the whole photo at once, as such tools mostly do,
+and then looks at the same part (the readers mix in a little of what lies further away).
 
 Prints, per picture and reader, how many of the recognisers' answers still are "the same person", next
 to the same for the untouched photo's own copy, and how far the two copies are apart. Writes
@@ -65,6 +68,15 @@ def inner_copy(editor, rgb):
         return np.rint(editor.back(editor.code(x))[0].permute(1, 2, 0).numpy() * 255).astype(np.uint8)
 
 
+def cut_out(editor, picture, box, whole):
+    """The part of the inner copy inside `box` (top, bottom, left, right): read on its own, or with all of the photo round it"""
+    top, bottom, left, right = box
+    if not whole:
+        return inner_copy(editor, picture[top:bottom, left:right])
+    h, w = picture.shape[:2]
+    return inner_copy(editor, np.pad(picture, ((0, -h % 16), (0, -w % 16), (0, 0)), mode="edge"))[top:bottom, left:right]
+
+
 def likeness(panel, rgb, row, real):
     """{recogniser: the highest likeness to you in any of its ways}"""
     best = {}
@@ -76,10 +88,10 @@ def likeness(panel, rgb, row, real):
 def main():
     runs = [Path(a) for a in sys.argv[1:] if "=" not in a]
     extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
-    if not runs or "out" not in extra or set(extra) - {"out", "threads", "longest", "readers", "travels"}:
+    if not runs or "out" not in extra or set(extra) - {"out", "threads", "longest", "readers", "travels", "whole"} or len({r.name for r in runs}) < len(runs):
         raise SystemExit(__doc__)
     torch.set_num_threads(int(extra.get("threads", 4)))
-    longest, out = int(extra.get("longest", 768)), Path(extra["out"])
+    longest, out, whole = int(extra.get("longest", 768)), Path(extra["out"]), extra.get("whole", "0") == "1"
     names = extra["readers"].split(",") if "readers" in extra else editors.here()
     travels = extra["travels"].split(",") if "travels" in extra else list(TRAVELS)
     out.mkdir(parents=True, exist_ok=True)
@@ -93,7 +105,7 @@ def main():
         if first is None:
             print(f"{run.name}: no face found in the untouched photo, left out", flush=True)
             continue
-        real, apart, tiles = panel.codes(img, first), {n: [] for n in names}, []
+        real, apart, tiles, done = panel.codes(img, first), {n: [] for n in names}, [], len(rows)
         for travel in travels:
             before, after = (fitted(edited(p, travel, None), longest) for p in (img, picture))
             there = panel.spot(before, near=middle(np.asarray(first[:4]) * longest / max(img.shape[:2])))
@@ -105,16 +117,16 @@ def main():
             x, y, wide, high = (int(v) for v in spot[:4])
             for net in nets:
                 if (photo, travel, net.name) not in plain:
-                    copy = inner_copy(net, before[top:bottom, left:right])
+                    copy = cut_out(net, before, (top, bottom, left, right), whole)
                     plain[photo, travel, net.name] = copy, likeness(panel, copy, spot, real)
                 was, said = plain[photo, travel, net.name]
-                now = inner_copy(net, after[top:bottom, left:right])
+                now = cut_out(net, after, (top, bottom, left, right), whole)
                 rows += [[run.name, travel, net.name, who, value, said[who]] for who, value in likeness(panel, now, spot, real).items()]
                 gap = (now.astype(float) - was)[max(0, y) : y + high, max(0, x) : x + wide]
                 apart[net.name].append(float(10 * np.log10(255.0 ** 2 / max(1e-9, np.square(gap).mean()))))
                 if travel in SHOWN:
                     tiles.append((f"{net.name}, {travel}", before[top:bottom, left:right], was, after[top:bottom, left:right], now))
-        mine, share = [r for r in rows if r[0] == run.name], {}
+        mine, share = rows[done:], {}
         print(f"{run.name}: {time.time() - begin:.0f}s", flush=True)
         for name in names:
             knew = [r for r in mine if r[2] == name and r[5] >= panel.same[r[3]]]  # answers that are "the same person" for the untouched photo's copy
@@ -123,7 +135,7 @@ def main():
             share[name] = [len(kept), len(knew)]
             print(f"    {name:6s} the inner copy still shows you in {len(kept):2d} of {len(knew):2d} answers ({by}); likeness {np.mean([r[4] for r in knew]) if knew else float('nan'):+.2f}, "
                   f"untouched {np.mean([r[5] for r in knew]) if knew else float('nan'):+.2f}; the copies are {np.mean(apart[name]):.1f} dB apart", flush=True)
-        (out / f"{run.name}_copies.json").write_text(json.dumps({"rows": mine, "bars": panel.same, "apart": apart, "still you": share, "longest": longest}))
+        (out / f"{run.name}_copies.json").write_text(json.dumps({"rows": mine, "bars": panel.same, "apart": apart, "still you": share, "longest": longest, "whole photo read": whole}))
         if tiles:
             high, wide = tiles[0][1].shape[:2]
             sheet = Image.new("RGB", (4 * wide + 24, len(tiles) * (high + 22)), "white")
