@@ -208,13 +208,15 @@ def make_photos():
     return {"photo_a.jpg": (2000, 3000), "photo_b.jpg": (4000, 3000)}
 
 
-def put_on_phone(name):
-    path = f"/sdcard/Pictures/{name}"
-    sh("mkdir -p /sdcard/Pictures")
+def put_on_phone(name, api):
+    # the bare Android 10 to 12 phones list only "Recent" and "Downloads" in their file screen
+    folder = "Pictures" if api >= 33 else "Download"
+    path = f"/sdcard/{folder}/{name}"
+    sh(f"mkdir -p /sdcard/{folder}")
     os.utime(WORK / name)  # the newest photo is the first one in the phone's picker
     adb("push", str(WORK / name), path)
     sh(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{path}", check=False)
-    sh(f"content call --uri content://media/external/file --method scan_file --arg /storage/emulated/0/Pictures/{name}", check=False)
+    sh(f"content call --uri content://media/external/file --method scan_file --arg /storage/emulated/0/{folder}/{name}", check=False)
     for _ in range(40):
         rows = sh("content query --uri content://media/external/images/media --projection _id:_display_name", check=False)
         found = re.search(r"_id=(\d+), _display_name=" + re.escape(name), rows)
@@ -256,8 +258,7 @@ def choose_photo(name, api):
             time.sleep(1)
         if look(file) is None:  # not among the recent ones: go through the folders
             wait("^Show roots$").tap()
-            wait("^Images$").tap()
-            wait("^Pictures$").tap()
+            wait("^Downloads?$").tap()
             shot("picker_folder")
         wait(file, seconds=60).tap()
         return
@@ -331,7 +332,7 @@ def run():
     check("and the app says why", look("cannot do the grey ones", nodes=now))
 
     # ---- first photo, app open
-    put_on_phone("photo_a.jpg")
+    put_on_phone("photo_a.jpg", api)
     choose_photo("photo_a.jpg", api)
     if api >= 33:
         ask = wait(r"send you notifications", seconds=30)
@@ -350,7 +351,7 @@ def run():
     check("and it is gone from the laptop", helper.waiting() == [], helper.waiting())
 
     # ---- second photo, app closed while the laptop works
-    put_on_phone("photo_b.jpg")
+    put_on_phone("photo_b.jpg", api)
     open_app()
     done_before = helper.count("POST /jobs  201")
     choose_photo("photo_b.jpg", api)
@@ -400,7 +401,7 @@ def run():
     shot("look_at_it")
     sh("input keyevent 4")
     open_app()
-    put_on_phone("photo_a.jpg")
+    put_on_phone("photo_a.jpg", api)
     before = helper.count("POST /jobs  201")
     choose_photo("photo_a.jpg", api)
     wait("^Stop and remove$", seconds=60, scroll=True).tap()
