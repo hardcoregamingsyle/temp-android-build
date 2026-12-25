@@ -51,6 +51,8 @@ jobs:
             models/code/RepViT
           key: far-${{ hashFiles('ci/get_far.py') }}
           fail-on-cache-miss: true
+      - name: The one file without a published checksum is still the one first seen
+        run: echo "1fd2867cf669e6d89b1c91d0eb883d83ef4bcc590143dd2ca35e2705b21a4f2f  models/weights/far/repvit_sam.pt" | sha256sum -c
       - uses: actions/download-artifact@v8
         with:
           pattern: ${{ matrix.job.which }}
