@@ -13,13 +13,45 @@ on:
       judge:
         description: '0 = only make the pictures'
         default: '1'
+      fetch:
+        description: "1 = also try the laptop's own download list, in an empty folder"
+        default: '0'
 
 permissions:
   contents: read
   actions: read
 
 jobs:
+  fetch:
+    if: inputs.fetch == '1'
+    name: the laptop's download list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - name: Only what the laptop has already
+        run: |
+          rm -rf models/weights/google models/weights/finders models/weights/people models/weights/crowd models/code/DIS models/code/TRACER models/code/InSPyReNet
+          python -m venv --system-site-packages .venv
+      - name: Before
+        run: .venv/bin/python -c "import sys; sys.path.insert(0, 'engine'); import protect_photo as p; print([len(l[0]) for l in p.layers_now()], p.levels_now())"
+      - name: Fetch
+        run: .venv/bin/python tools/fetch_for_app.py --get natural finders
+      - name: After
+        run: |
+          .venv/bin/python tools/fetch_for_app.py
+          .venv/bin/python -c "import sys; sys.path.insert(0, 'engine'); import protect_photo as p; n = [len(l[0]) for l in p.layers_now()]; print(n, p.levels_now()); assert n == [len(l[0]) for l in p.LAYERS] and len(p.levels_now()) == 3"
+      - name: A short run with them
+        run: .venv/bin/python -u engine/tests/tool_run.py 5 balanced results/real/fresh --threads 4 --steps 3 --finder-steps 22
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONWARNINGS: ignore
+
   tool:
+    if: inputs.plan != '[]'
     name: ${{ matrix.job.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 355
