@@ -30,6 +30,8 @@ import importlib
 import math
 import sys
 import types
+import zipfile
+from contextlib import contextmanager
 
 import numpy as np
 import torch
@@ -216,6 +218,18 @@ def _package(name, folder):
     return lambda part: importlib.import_module(f"{name}.{part}")
 
 
+@contextmanager
+def weights_as_data():
+    """Makers' code that opens its weights files itself: files from before 2020, which torch.load no longer
+    takes, go through our own reader, which like torch.load accepts plain numbers only."""
+    genuine = torch.load
+    torch.load = lambda path, *_, **__: genuine(path, map_location="cpu", weights_only=True) if zipfile.is_zipfile(path) else load_state(path)
+    try:
+        yield
+    finally:
+        torch.load = genuine
+
+
 class Retina(TorchFinder):
     kind = "mobilenetv2"
 
@@ -309,7 +323,9 @@ class Mtcnn(FaceFinder):
     file = CODE / "facenet-pytorch" / "data" / "onet.pt"
 
     def __init__(self, threads=0):
-        self.net = _package("facenet_code", CODE / "facenet-pytorch" / "models")("mtcnn").MTCNN(keep_all=True, device=torch.device("cpu"))
+        code = _package("facenet_code", CODE / "facenet-pytorch" / "models")("mtcnn")
+        with weights_as_data():
+            self.net = code.MTCNN(keep_all=True, device=torch.device("cpu"))
         self._raw = None
         for net in (self.net.pnet, self.net.rnet, self.net.onet):
             for p in net.parameters():
