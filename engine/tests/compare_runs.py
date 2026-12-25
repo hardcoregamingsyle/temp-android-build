@@ -1,0 +1,90 @@
+"""Recipes side by side: how many in 100 of the good stickers are still made.
+
+    python compare_runs.py <folder holding the runs> [<part of a name> ...] [bar=0.6] [each=1]
+
+Runs are called <recipe>_p<photo>_<layer>. Every line is one recipe with one finder layer, over
+all the photos it was judged on (each=1: every photo on a line of its own). A star marks an AI
+the noise never met. Columns: the six cut-out AIs (clicks, taps, boxes after 16 travels), all the
+AIs it met and all it never met, the sticker button, the face-less "main subject" finders it never
+met (33 travels, the hardest reading), and Google's tap-to-cut (never met by any recipe).
+Lower is better protection everywhere. "of" is how many stickers that number stands on.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from compare_judged import RATED, baseline  # noqa: E402
+from finders_exam import tally, tap_tally  # noqa: E402
+from tally_runs import POINTED, pairs  # noqa: E402
+
+AIS = ("mobilesam", "efficientsam", "sam2", "efficientvit", "sam_vit_b", "sam2_base")
+
+
+def counts(folder, run, bar):
+    """{column: [still good, were good]} of one run, and what it practised on."""
+    done = json.loads((run / "judged.json").read_text())
+    photo, met = done["photo"], done["practised"]
+    before, _ = baseline(folder / f"_judged_unprotected_photo{photo}.json")
+    count = defaultdict(lambda: [0, 0])
+    for (_, model, mode), b, a in pairs(before, done["rows"]):
+        if b[RATED] < bar:
+            continue
+        names = (model, "met" if model in met else "never met") if mode in POINTED else ("button",) if mode == "button" else ()
+        for name in names:
+            count[name][1] += 1
+            count[name][0] += a[RATED] >= bar
+    eyes, kept = run / "finders.json", folder / f"_finders_unprotected_photo{photo}.json"
+    if eyes.exists() and kept.exists():
+        known = json.loads((run / "results.json").read_text()).get("finders practised", ["u2netp"])
+        for name, c in tally(json.loads(kept.read_text()), json.loads(eyes.read_text())).items():
+            worst = max(c["plain"], c["stretched"], key=lambda v: v[0] / max(1, v[1]))
+            into = count["finders met" if name in known or "practised" in name else "finders never met"]
+            into[0] += worst[0]
+            into[1] += worst[1]
+    taps, old = run / "phone_tap.json", folder / f"_phone_tap_unprotected_photo{photo}.json"
+    if taps.exists() and old.exists():
+        good, were = tap_tally(json.loads(old.read_text()), json.loads(taps.read_text()))
+        count["google tap"] = [good, were]
+    return count, met, photo, done.get("psnr") or 0.0
+
+
+def main():
+    args = [a for a in sys.argv[1:] if "=" not in a]
+    extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+    if not args or set(extra) - {"bar", "each"}:
+        raise SystemExit(__doc__)
+    folder, bar = Path(args[0]), float(extra.get("bar", 0.6))
+    lines = defaultdict(lambda: {"count": defaultdict(lambda: [0, 0]), "photos": [], "met": (), "db": []})
+    for judged in sorted(folder.glob("*/judged.json")):
+        name = judged.parent.name
+        shape = re.fullmatch(r"(.+)_p(\d+)_(\w+)", name)
+        if not shape or (args[1:] and not any(part in name for part in args[1:])):
+            continue
+        count, met, photo, db = counts(folder, judged.parent, bar)
+        line = lines[name if extra.get("each") == "1" else f"{shape[1]} {shape[3]}"]
+        for column, (a, b) in count.items():
+            line["count"][column][0] += a
+            line["count"][column][1] += b
+        line["photos"].append(photo)
+        line["met"] = met
+        line["db"].append(db)
+    columns = [*AIS, "met", "never met", "button", "finders met", "finders never met", "google tap"]
+    print(f"good stickers still made, in 100 (match {bar:g} or better; * = never met)")
+    print(f"{'recipe and layer':22s} {'photos':12s} {'dB':>5s} " + " ".join(f"{c.replace('finders', 'find.')[:12]:>12s}" for c in columns))
+    for name, line in lines.items():
+        cells = []
+        for c in columns:
+            a, b = line["count"].get(c, (0, 0))
+            star = "*" if c in AIS and c not in line["met"] else ""
+            cells.append(f"{star}{100 * a / b:.0f} of {b}" if b else "-")
+        print(f"{name:22s} {','.join(map(str, sorted(line['photos']))):12s} {sum(line['db']) / len(line['db']):5.1f} " + " ".join(f"{c:>12s}" for c in cells))
+
+
+if __name__ == "__main__":
+    main()

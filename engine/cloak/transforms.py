@@ -364,7 +364,31 @@ def spectrum(x, p):
     return ste_clamp(dh.t() @ (coef * gains) @ dw)
 
 
-VIEWS = {"local_crop": local_crop, "spectrum": spectrum, "shrink_pad": shrink_pad}
+def patches(x, p):
+    """Every part of the picture changed in its own way: lighter or darker, flatter or
+    harder, blurred or not, with soft borders between the parts.
+
+    The best looks for noise that carries over treat each block of a picture
+    differently ("structure invariant", Wang et al. 2023). Theirs also turn and move
+    the blocks; here they stay in place, because the clicks must still land on you.
+    (Like `upload` it draws its sizes from `p`, so it only runs on a computer.)
+    """
+    h, w = x.shape[-2:]
+    cells = 3 + int(float(p[0]) * 4)  # 3 to 6 parts each way
+    gen = torch.Generator().manual_seed(int(float(p[1]) * 2**30))
+
+    def field(low, high):
+        rough = torch.rand(1, 1, cells, cells, generator=gen).to(x.device, x.dtype)
+        return low + (high - low) * F.interpolate(rough, size=(h, w), mode="bilinear", align_corners=False)
+
+    soft = gaussian_blur(x, 0.5 + 2.0 * p[2])
+    y = x + (soft - x) * field(-0.5, 1.0).clamp(min=0.0)  # a third of the parts keep their sharpness
+    local = gaussian_blur(F.interpolate(x, size=(max(8, h // 16), max(8, w // 16)), mode="bilinear", align_corners=False, antialias=True), 2.0, radius=5)
+    local = F.interpolate(local, size=(h, w), mode="bilinear", align_corners=False)
+    return ste_clamp(local + (y - local) * field(0.5, 1.4) + field(-0.12, 0.12))
+
+
+VIEWS = {"local_crop": local_crop, "spectrum": spectrum, "shrink_pad": shrink_pad, "patches": patches}
 
 # Edits that move content around: every target must move with them.
 # They take (x, p, extent, box) instead of (x, p).

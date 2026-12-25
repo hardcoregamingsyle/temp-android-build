@@ -192,6 +192,7 @@ class RealSam(Segmenter):
     face_goal = "hide"  # what a face-aimed answer must be: "hide" = without the face; "spoil" = without the face OR half not-you (see hide_terms)
     decay = 1.0  # share of the noise's effect at an early layer that the rest of the model is shown
     skip = 1.0  # share of the pull that is passed back through each side branch
+    jitter = 0.0  # "ghost networks": how far the side branches are turned up or down at random, look by look (see wobble)
     clean_look = None  # the photo without noise, edited exactly like the look being read (set by the engine)
     _early = None  # None: off. "note": reading the clean look. A tensor: the clean look at the early layer.
     _hooked = False
@@ -221,6 +222,14 @@ class RealSam(Segmenter):
 
         Returns (is decay in use, how many side branches obey skip).
         """
+        layer, branches = self._wire()
+        self.decay = float(decay) if layer is not None else 1.0
+        self.skip = float(skip) if branches else 1.0
+        self._seen = None
+        return self.decay < 1.0, len(branches) if self.skip < 1.0 else 0
+
+    def _wire(self):
+        """The early layer and the side branches, listened to from the first call on."""
         layer = self.early_layer()
         branches = self.side_branches()
         if not self._hooked:
@@ -229,10 +238,17 @@ class RealSam(Segmenter):
             for branch in branches:
                 branch.register_forward_hook(self._branch_hook)
             self._hooked = True
-        self.decay = float(decay) if layer is not None else 1.0
-        self.skip = float(skip) if branches else 1.0
-        self._seen = None
-        return self.decay < 1.0, len(branches) if self.skip < 1.0 else 0
+        return layer, branches
+
+    def wobble(self, amount):
+        """Ghost networks (Li et al., 2020): while noise is being made, every side
+        branch, and every channel of it, is turned up or down by up to `amount` of
+        itself, anew for each look. The noise then practises on a crowd of slightly
+        different AIs instead of one, so it cannot lean on this one's quirks. A
+        model that is only judging is never wobbled. Returns how many branches obey."""
+        branches = self._wire()[1]
+        self.jitter = float(amount) if branches else 0.0
+        return len(branches) if self.jitter else 0
 
     def _early_hook(self, module, args, out):
         state = self._early
@@ -244,9 +260,18 @@ class RealSam(Segmenter):
         return state + self.decay * (out - state)
 
     def _branch_hook(self, module, args, out):
-        if self.skip < 1.0 and torch.is_tensor(out) and out.requires_grad:
-            return soften(out, self.skip)
-        return None
+        if not (torch.is_tensor(out) and out.requires_grad):
+            return None
+        if self.jitter:
+            # (tokens and SAM's maps carry their channels last, convolutions right after the batch)
+            channel = 1 if any(isinstance(m, torch.nn.Conv2d) for m in module.modules()) else out.dim() - 1
+            shape = [1] * out.dim()
+            shape[channel] = out.shape[channel]
+            all_of_it, each = torch.rand(1, device=out.device), torch.rand(shape, device=out.device)
+            out = out * (1.0 + self.jitter * (2.0 * all_of_it - 1.0)) * (1.0 + self.jitter * (2.0 * each - 1.0))
+        elif self.skip >= 1.0:
+            return None
+        return soften(out, self.skip) if self.skip < 1.0 else out
 
     def _encoded(self, x):
         """The slow part, done once per picture however many clicks follow."""

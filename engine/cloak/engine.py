@@ -138,6 +138,13 @@ class Config:
     band_texture: float = 0.0  # 1 = the band's extra allowance only where the photo is busy (no halo on plain outlines)
     paint: float = 0.0  # share of the limit spent on visible camouflage (0 = none)
     jitter: float = 0.0  # wobble the practice models' insides, so no quirk is relied on
+    # Practise against someone who takes part of the noise back in the smartest way:
+    # every look is first pushed the way that brought you back for the AI asked just
+    # before (mostly another one), by up to this share of each pixel's allowance.
+    # Noise that still works then sits on what the AIs have in common, not on a
+    # knife's edge of one (the idea of "reverse perturbation", Qin et al. 2022, and
+    # "common weakness", Chen et al. 2023). 0 = off.
+    counter: float = 0.0
     smooth_sigma: float = 1.0  # how far gradients are blurred
     objective: str = "fake"  # "hide": make you drop out first (see Segmenter)
     warmup: float = 0.0  # share of the steps spent on the unedited photo first
@@ -511,6 +518,7 @@ class Cloaker:
         self.order: list[int] = []
         self.history: list[float] = []
         self.looks: list[str] = []  # what each practice look was put through
+        self.against = None  # with cfg.counter: which way the last look wanted the photo pushed back
 
         self._set_objective()
         with torch.no_grad():
@@ -803,7 +811,10 @@ class Cloaker:
         steps = cfg.steps if steps is None else steps
         wobbly = [s for s in self.surrogates if hasattr(s, "jitter")]
         for s in wobbly:
-            s.jitter = cfg.jitter
+            if hasattr(s, "wobble"):
+                s.wobble(cfg.jitter)
+            else:
+                s.jitter = cfg.jitter
         self._set_objective()
         warm = int(cfg.warmup * cfg.steps)
         for step in range(steps):
@@ -863,7 +874,10 @@ class Cloaker:
                     torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)).to(cfg.device)
                     for _ in chain
                 ]
-                leaf = adv.detach().requires_grad_(True)
+                leaf = adv.detach()
+                if cfg.counter > 0 and self.against is not None and not warming:
+                    leaf = (leaf + cfg.counter * self.budget * self.against * self.scene.valid).clamp(0.0, 1.0)
+                leaf = leaf.requires_grad_(True)
                 seen = _apply(chain, params, leaf, self.extent, self.box)
                 scene, encoded = self.scene, self.encoded[i]
                 moves = [(c, p) for c, p in zip(chain, params) if c in T.GEOMETRIC]
@@ -939,6 +953,9 @@ class Cloaker:
             if cfg.smooth_sigma > 0:
                 radius = max(2, int(2 * cfg.smooth_sigma + 1))
                 total_grad = 0.5 * total_grad + 0.5 * T.gaussian_blur(total_grad, cfg.smooth_sigma, radius=radius)
+            if cfg.counter > 0:  # the way back to you, as the AI just asked sees it: at most 1 per pixel
+                inside = self.scene.valid.sum() * total_grad.shape[1]
+                self.against = (total_grad / ((total_grad.abs() * self.scene.valid).sum() / inside + 1e-12)).clamp(-1.0, 1.0)
             if self.threshold is not None:
                 # A steady pull toward "the eye cannot see it": every pixel's change
                 # is measured against what the eye notices there, and pushed back in

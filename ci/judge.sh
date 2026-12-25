@@ -8,7 +8,10 @@ lscpu | grep -E "^Model name|^CPU\(s\)"
 OUT=../results/real
 RUN="$OUT/${NAME}_$TURN"
 cd engine
-at() { echo "=== $(date -u +%H:%M:%S) $*"; }
+at() { echo "=== $(date -u +%H:%M:%S) $* ($(free -m | awk '/^Mem/ {print $7}') MB free, least so far $(cat /tmp/least 2>/dev/null || echo ?))"; }
+( least=999999; while sleep 5; do now=$(free -m | awk '/^Mem/ {print $7}'); if [ "$now" -lt "$least" ]; then least=$now; echo "$least" > /tmp/least; fi; done ) &
+WATCH=$!
+trap 'kill $WATCH' EXIT
 mkdir -p "$RUN"
 cp "$OUT/$NAME/results.json" "$RUN/"
 if [ "$LAYER" = none ]; then
