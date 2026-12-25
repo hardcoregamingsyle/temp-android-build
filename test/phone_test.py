@@ -109,6 +109,17 @@ def shot(name):
     (OUT / f"{shots:02d}_{name}.png").write_bytes(adb("exec-out", "screencap -p", binary=True))
 
 
+def clock_can_be_read():
+    """Do the clock and the signs at the very top stand out from what is behind them?"""
+    last = sorted(OUT.glob("*.png"))[-1]
+    top = Image.open(last).convert("L")
+    top = top.crop((0, round(top.height * 0.012), top.width // 3, round(top.height * 0.034)))
+    counts = top.histogram()
+    behind = max(range(256), key=counts.__getitem__)
+    apart = max((abs(v - behind) for v in range(256) if counts[v] >= 12), default=0)
+    return apart >= 90, f"{apart} of 255 apart"
+
+
 def check(name, ok, detail=""):
     checks.append({"check": name, "ok": bool(ok), "detail": str(detail)[:300]})
     print(("ok      " if ok else "FAILED  ") + name + (f"  ({str(detail)[:200]})" if detail != "" else ""), flush=True)
@@ -238,8 +249,17 @@ def choose_photo(name, api):
     wait(id="pick", scroll=True).tap()
     time.sleep(3)
     shot("picker")
-    if api < 33:
-        wait("^" + re.escape(name) + "$", seconds=60).tap()
+    if api < 33:  # Android 10 to 12: the phone's file screen
+        file = "^" + re.escape(name) + "$"
+        end = time.time() + 8
+        while look(file) is None and time.time() < end:
+            time.sleep(1)
+        if look(file) is None:  # not among the recent ones: go through the folders
+            wait("^Show roots$").tap()
+            wait("^Images$").tap()
+            wait("^Pictures$").tap()
+            shot("picker_folder")
+        wait(file, seconds=60).tap()
         return
     end = time.time() + 60
     while time.time() < end:
@@ -304,6 +324,7 @@ def run():
     now = screen()
     shot("main")
     check("connected, main screen opens", True)
+    check("the clock at the top can be read", *clock_can_be_read())
     levels = {k: look(id="level_" + k, nodes=now) for k in ("clean", "balanced", "strong")}
     check("strengths the laptop cannot do are grey", not levels["clean"].enabled and not levels["balanced"].enabled and levels["strong"].enabled)
     check("the strength it can do is picked", levels["strong"].checked and not levels["clean"].checked)
@@ -368,7 +389,31 @@ def run():
     open_app()
     wait(id="pick", scroll=True)
     shot("dark")
+    check("also on the dark page", *clock_can_be_read())
     sh("cmd uimode night no", check=False)
+    time.sleep(3)
+
+    # ---- the other buttons
+    open_app()
+    wait("^Look at it$", scroll=True).tap()
+    time.sleep(4)
+    shot("look_at_it")
+    sh("input keyevent 4")
+    open_app()
+    put_on_phone("photo_a.jpg")
+    before = helper.count("POST /jobs  201")
+    choose_photo("photo_a.jpg", api)
+    wait("^Stop and remove$", seconds=60, scroll=True).tap()
+    wait("^stop it$").tap()
+    end = time.time() + 40
+    while (helper.waiting() or helper.count("POST /jobs  201") == before) and time.time() < end:
+        time.sleep(1)
+    check("stop and remove clears the photo from the laptop", helper.count("POST /jobs  201") == before + 1 and helper.waiting() == [], helper.waiting())
+    check("and nothing new was saved", len(gallery()) == 2, gallery())
+    wait("^Change laptop or address$", scroll=True).tap()
+    wait("^Change laptop$").tap()
+    check("the phone can let go of the laptop", wait("^Connect to your laptop$"))
+    shot("let_go")
     log = adb("logcat", "-d", "-b", "crash,main", check=False, timeout=120)
     (OUT / "phone_log.txt").write_text(log[-400000:], encoding="utf-8")
     crashes = [line for line in log.splitlines() if "FATAL EXCEPTION" in line or f"Process: {PKG}" in line]

@@ -19,6 +19,7 @@ import android.os.Looper;
 import android.os.Parcelable;
 import android.provider.MediaStore;
 import android.text.InputType;
+import android.util.TypedValue;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -241,9 +242,16 @@ public class MainActivity extends Activity {
             }
         });
         root.requestApplyInsets();
-        // Only from Android 15 does the light page reach under the system bars.
-        // Older phones keep dark bars, where dark icons could not be seen.
-        if (Build.VERSION.SDK_INT >= 35) {
+        // The bars take the colour of the page (from Android 15 on it reaches under them by
+        // itself), with dark icons on a light page. Android 10 keeps its own dark bars.
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (Build.VERSION.SDK_INT < 35) {
+                TypedValue page = new TypedValue();
+                getTheme().resolveAttribute(android.R.attr.colorBackground, page, true);
+                int colour = page.resourceId != 0 ? getColor(page.resourceId) : page.data;
+                getWindow().setStatusBarColor(colour);
+                getWindow().setNavigationBarColor(colour);
+            }
             WindowInsetsController bars = getWindow().getInsetsController();
             if (bars != null) {
                 boolean night = (getResources().getConfiguration().uiMode

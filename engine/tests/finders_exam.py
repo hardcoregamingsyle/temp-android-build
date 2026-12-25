@@ -1,0 +1,122 @@
+"""Do "main subject" AIs that were NEVER practised on still find the person?
+
+    python finders_exam.py <run folder> [<run folder> ...] [threads=2] [finders=isnet,birefnet]
+
+Each run folder holds photoN_protected.png and results.json. Every finder in
+models/weights/finders_onnx (cloak/real/judges.py) looks at the protected picture and at
+the untouched photo after each of the battery's 33 travels, and its outline is compared
+with the true one. Two ways of reading an answer are both kept:
+
+    plain      where the finder itself is more than half sure
+    stretched  its answer first stretched so that its surest spot counts as fully sure, as
+               the usual background removers do: a finder that has only become unsure still
+               gives a clean outline this way, so this is the harder test
+
+Writes finders.json into each run folder (and once per photo, next to the run folders,
+the same for the untouched photo), and prints after how many travels each finder still
+gives a good outline (match 0.6 or more), out of those where it did for the untouched photo.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+import run_real as R  # noqa: E402
+from cloak.real.judges import FINDERS, OnnxFinder, finders_here, practised_answer  # noqa: E402
+from cloak.verify import edit  # noqa: E402
+
+GOOD = 0.6
+
+
+def match(mask, real):
+    return float((mask & real).sum() / max(1, (mask | real).sum()))
+
+
+def exam(picture, you, eyes):
+    """[travel, finder, share of the person (plain), match (plain), match (stretched)]"""
+    rows = []
+    for travel, remover in R.BATTERY.items():
+        x, real, _, valid = edit(picture, travel, remover, you, None, R.TEST_SIZE, R.DEVICE)
+        if not real.any():
+            continue
+        for name, look in eyes.items():
+            sure = np.where(valid, look(x), 0.0)
+            plain = sure > 0.5
+            low, high = float(sure[valid].min()), float(sure[valid].max())
+            wide = valid & ((sure - low) / max(high - low, 1e-6) > 0.5)
+            rows.append([travel, name, float((plain & real).sum() / real.sum()), match(plain, real), match(wide, real)])
+    return rows
+
+
+def tally(before, after):
+    """{finder: {"plain": (still good, were good), "stretched": ...}}, travel by travel."""
+    was = {(r[0], r[1]): r for r in before}
+    out = {}
+    for row in after:
+        old = was.get((row[0], row[1]))
+        if old is None:
+            continue
+        counts = out.setdefault(row[1], {"plain": [0, 0], "stretched": [0, 0]})
+        for kind, col in (("plain", 3), ("stretched", 4)):
+            if old[col] >= GOOD:
+                counts[kind][1] += 1
+                counts[kind][0] += row[col] >= GOOD
+    return out
+
+
+def outline(photo, img, folder):
+    """The true outline of the person (what most of the four cut-out AIs agree on), made once per photo."""
+    file = folder / f"_person_photo{photo}.png"
+    if not file.exists():
+        finder = R.Finder()
+        ref = R.consensus(img, [R.MODELS[n](finder=finder) for n in R.REFEREES], finder)
+        Image.fromarray((ref * 255).astype(np.uint8)).save(file)
+    return np.asarray(Image.open(file).convert("L").resize(img.shape[1::-1], Image.NEAREST)) > 0
+
+
+def main():
+    runs = [Path(a) for a in sys.argv[1:] if "=" not in a]
+    extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+    if not runs or set(extra) - {"threads", "finders"}:
+        raise SystemExit(__doc__)
+    threads = int(extra.get("threads", 2))
+    torch.set_num_threads(threads)
+    names = extra["finders"].split(",") if "finders" in extra else finders_here()
+    if not names or set(names) - set(FINDERS):
+        raise SystemExit(f"no never-practised finder to judge with; known: {', '.join(FINDERS)}")
+    practised = R.Finder()
+    eyes = {"u2netp (practised)": lambda x: practised_answer(practised, x)}
+    eyes.update({name: OnnxFinder(name, threads).answer for name in names})
+    start = time.time()
+    for run in runs:
+        photo = int(json.loads((run / "results.json").read_text()).get("photo", 1))
+        img = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
+        you = outline(photo, img, run.parent)
+        kept = run.parent / f"_finders_unprotected_photo{photo}.json"
+        before = json.loads(kept.read_text()) if kept.exists() else []
+        missing = {n: e for n, e in eyes.items() if n not in {r[1] for r in before}}
+        if missing:
+            before += exam(img, you, missing)
+            kept.write_text(json.dumps(before))
+        picture = np.array(Image.open(run / f"photo{photo}_protected.png").convert("RGB"))
+        if picture.shape != img.shape:
+            raise SystemExit(f"{run}: the picture {picture.shape} does not fit the photo {img.shape}")
+        after = exam(picture, you, eyes)
+        (run / "finders.json").write_text(json.dumps(after))
+        print(f"{run.name}, photo {photo}: good outlines still made / made from the untouched photo, {len(R.BATTERY)} travels, {time.time() - start:.0f}s", flush=True)
+        for name, counts in tally(before, after).items():
+            print(f"    {name:20s} plain {counts['plain'][0]:2d} / {counts['plain'][1]:2d}    stretched {counts['stretched'][0]:2d} / {counts['stretched'][1]:2d}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
