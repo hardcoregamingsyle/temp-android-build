@@ -18,9 +18,13 @@ if [ "$LAYER" = none ]; then
   cp "$OUT/$NAME/photo${PHOTO}_protected.png" "$RUN/"
 else
   at "finder layer: $LAYER"
+  BASE="base=$OUT/$NAME/photo${PHOTO}_protected.png"
+  case " $LAYER " in *" bare=1 "*)  # this layer alone, on the untouched photo: the practised picture is not used
+    BASE="nobase=1"
+    printf '{"photo": %d, "practised": [], "finders practised": []}' "$PHOTO" > "$RUN/results.json";;
+  esac
   # shellcheck disable=SC2086
-  nice -n 10 python -u tests/finder_layer.py "$PHOTO" "$RUN/photo${PHOTO}_protected.png" \
-    "base=$OUT/$NAME/photo${PHOTO}_protected.png" threads=4 judge=1 $LAYER
+  nice -n 10 python -u tests/finder_layer.py "$PHOTO" "$RUN/photo${PHOTO}_protected.png" "$BASE" threads=4 judge=1 $LAYER
 fi
 at "main-subject AIs and Google's phone models"
 broken=0  # a finder that breaks down makes the job red at the end, but the rest is still asked
