@@ -22,7 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from compare_judged import RATED, baseline  # noqa: E402
-from finders_exam import tally, tap_tally  # noqa: E402
+from finders_exam import MARKS, met_finders, standing, tally, tap_tally  # noqa: E402
 from tally_runs import POINTED, pairs  # noqa: E402
 
 AIS = ("mobilesam", "efficientsam", "sam2", "efficientvit", "sam_vit_b", "sam2_base")
@@ -50,19 +50,19 @@ def counts(folder, run, bar):
             for name in names:
                 count[name][1] += 1
                 count[name][0] += a[RATED] >= bar
+    known = met_finders(json.loads((run / "results.json").read_text()))
     eyes, kept = run / "finders.json", folder / f"_finders_unprotected_photo{photo}.json"
     if eyes.exists() and kept.exists():
-        known = json.loads((run / "results.json").read_text()).get("finders practised", ["u2netp"])
         for name, c in tally(json.loads(kept.read_text()), json.loads(eyes.read_text())).items():
             worst = max(c["plain"], c["stretched"], key=lambda v: v[0] / max(1, v[1]))
-            into = count["finders met" if name in known or "practised" in name else "finders never met"]
+            into = count["finders " + standing(name, known)]
             into[0] += worst[0]
             into[1] += worst[1]
     taps, old = run / "phone_tap.json", folder / f"_phone_tap_unprotected_photo{photo}.json"
     if taps.exists() and old.exists():
         good, were = tap_tally(json.loads(old.read_text()), json.loads(taps.read_text()))
         count["google tap"] = [good, were]
-    return count, met, photo, done.get("psnr") or 0.0, far
+    return count, met, photo, done.get("psnr") or 0.0, far, MARKS[standing("google tap", known)]
 
 
 def main():
@@ -71,13 +71,13 @@ def main():
     if not args or set(extra) - {"bar", "each"}:
         raise SystemExit(__doc__)
     folder, bar = Path(args[0]), float(extra.get("bar", 0.6))
-    lines = defaultdict(lambda: {"count": defaultdict(lambda: [0, 0]), "photos": [], "met": (), "db": [], "far": []})
+    lines = defaultdict(lambda: {"count": defaultdict(lambda: [0, 0]), "photos": [], "met": (), "db": [], "far": [], "tap": ""})
     for judged in sorted(folder.glob("*/judged.json")):
         name = judged.parent.name
         shape = re.fullmatch(r"(.+)_p(\d+)_(\w+)", name)
         if not shape or (args[1:] and not any(part in name for part in args[1:])):
             continue
-        count, met, photo, db, far = counts(folder, judged.parent, bar)
+        count, met, photo, db, far, tap = counts(folder, judged.parent, bar)
         line = lines[name if extra.get("each") == "1" else f"{shape[1]} {shape[3]}"]
         for column, (a, b) in count.items():
             line["count"][column][0] += a
@@ -86,16 +86,17 @@ def main():
         line["met"] = met
         line["db"].append(db)
         line["far"].append(far)
-    columns = [*AIS, "met", "never met", "button", "finders met", "finders never met", "google tap"]
+        line["tap"] = tap
+    columns = [*AIS, "met", "never met", "button", "finders met", "finders related", "finders never met", "google tap"]
     if any("far panel" in line["count"] for line in lines.values()):
         columns += [*FAR, "far panel", "far button"]
-    print(f"good stickers still made, in 100 (match {bar:g} or better; * = never met)")
+    print(f"good stickers still made, in 100 (match {bar:g} or better; * = never met, ~ = same makers as one that was practised on)")
     print(f"{'recipe and layer':22s} {'photos':12s} {'dB':>5s} " + " ".join(f"{c.replace('finders', 'find.')[:12]:>12s}" for c in columns))
     for name, line in lines.items():
         cells = []
         for c in columns:
             a, b = line["count"].get(c, (0, 0))
-            star = "*" if c in (*AIS, *FAR) and c not in line["met"] else ""
+            star = line["tap"] if c == "google tap" else "*" if c in (*AIS, *FAR) and c not in line["met"] else ""
             gap = "!" if (c in FAR or c.startswith("far ")) and not all(line["far"]) else ""
             cells.append(f"{gap}{star}{100 * a / b:.0f} of {b}" if b else "-")
         print(f"{name:22s} {','.join(map(str, sorted(line['photos']))):12s} {sum(line['db']) / len(line['db']):5.1f} " + " ".join(f"{c:>12s}" for c in cells))

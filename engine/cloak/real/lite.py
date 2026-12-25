@@ -141,7 +141,7 @@ class File:
     @staticmethod
     def _plain(values, rounding):
         """The numbers as they are meant: small whole numbers are turned back into fractions."""
-        if values.dtype in (np.int8, np.uint8, np.int16) and rounding is not None and rounding.span(2)[1]:
+        if values.dtype in (np.int8, np.uint8, np.int16, np.int32) and rounding is not None and rounding.span(2)[1]:  # sizes and axes carry no scale
             scale, zero = np.float32(rounding.numbers(2, "f")), np.float32(rounding.numbers(3, "q") or [0])
             if len(scale) > 1:
                 shape = [1] * values.ndim
@@ -243,7 +243,7 @@ def _nearest(x, size, how):
         have = x.shape[dim]
         scale = (have - 1) / (want - 1) if how["corners"] and want > 1 else have / want
         spot = (torch.arange(want, dtype=torch.float32) + (0.5 if how["half"] else 0.0)) * scale
-        x = x.index_select(dim, (spot.round() if how["corners"] else spot.floor()).long().clamp(0, have - 1))
+        x = x.index_select(dim, ((spot + 0.5).floor() if how["corners"] else spot.floor()).long().clamp(0, have - 1))  # halves go up
     return x
 
 
@@ -454,7 +454,10 @@ class Lite(nn.Module):
         return list(a[1].split(a[1].shape[axis] // step.how["count"], axis))
 
     def do_SPLIT_V(self, step, a):
-        return list(a[0].split(_list(a[1]), _list(a[2])[0]))
+        sizes, axis = _list(a[1]), _list(a[2])[0]
+        if -1 in sizes:  # "whatever is left"
+            sizes[sizes.index(-1)] = a[0].shape[axis] - sum(sizes) - 1
+        return list(a[0].split(sizes, axis))
 
     def do_PACK(self, step, a):
         return torch.stack(a, step.how["axis"])

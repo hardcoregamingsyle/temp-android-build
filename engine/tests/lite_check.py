@@ -123,8 +123,9 @@ def step_by_step(name, data, net, photo):
             a, b = ours[i].detach().float().numpy(), np.asarray(theirs.get_tensor(i), np.float32)
             gap = np.inf if a.shape != b.shape else float(np.abs(a - b).max() / max(np.abs(b).max(), 1e-6)) if b.size else 0.0
             off.append((gap, n, step.name, a.shape, b.shape))
-    first = next((o for o in off if o[0] > CLOSE), None)
-    print(f"    step by step: {sum(o[0] <= CLOSE for o in off)} of {len(off)} the same, worst {max(off)[0]:.2g} at step {max(off)[1]} ({max(off)[2]})", flush=True)
+    first = next((o for o in off if not o[0] <= CLOSE), None)  # "not a number" is a difference too
+    worst = max(off, key=lambda o: np.inf if np.isnan(o[0]) else o[0])
+    print(f"    step by step: {sum(o[0] <= CLOSE for o in off)} of {len(off)} the same, worst {worst[0]:.2g} at step {worst[1]} ({worst[2]})", flush=True)
     if first:
         print(f"    FIRST STEP THAT DIFFERS: {first[1]} {first[2]}: off by {first[0]:.3g}, ours {first[3]}, theirs {first[4]}, set {net.file.steps[first[1]].how}", flush=True)
     return first is None
@@ -162,7 +163,8 @@ def as_mediapipe(name, practise):
         for gap, same, low, shrink in rows:
             print(f"        colours {low:g}..1, shrunk by {shrink}: average gap {gap:.4f}, same outline {same:.3f}", flush=True)
         mine.low = settled
-        good &= rows[0][1] > 0.97 and rows[0][2] == settled
+        used = next(r for r in rows if r[2] == settled and r[3] == "picking from the corner")  # what the practice does
+        good &= used[1] > 0.97 and used[0] < rows[0][0] + 0.01
         if practise:
             real = you[:h, :w]
             whole = np.asarray(Image.fromarray(real).resize(img.shape[1::-1], Image.NEAREST))
@@ -185,7 +187,7 @@ def main():
     torch.set_num_threads(int(extra.get("threads", 4)))
     photo = R.load_photo(R.SAMPLES / R.PHOTOS[PHOTOS[0] - 1])
     asked = {file: name for name, file in PHONE_FINDERS.items()}
-    trouble = []
+    trouble = [f"{name}: no file" for name, kind in FINDERS.items() if kind.file.suffix == ".tflite" and not kind.file.is_file()]
 
     def part(label, work, *args):
         try:

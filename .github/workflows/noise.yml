@@ -58,6 +58,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ready
+        with:
+          people: true
       - run: bash ci/untouched.sh
         env:
           PHOTO: ${{ matrix.photo }}

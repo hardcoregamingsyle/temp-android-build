@@ -65,14 +65,16 @@ jobs:
           rm -f results/real/_judged_far_* results/real/*/judged_far.json
           ls results/real
           mkdir -p out && cd engine
-          failed=0
+          failed=0 asked=0
           for run in ../results/real/*_p${PHOTO}_*/; do
             name="$(basename "$run")"
             if [ ! -f "$run/photo${PHOTO}_protected.png" ] || [ ! -f "$run/results.json" ]; then echo "$name: no picture, left out"; continue; fi
             nice -n 10 python -u tests/rejudge.py "$run" threads=4 panel=far || { failed=1; continue; }
+            asked=$((asked + 1))
             mkdir -p "../out/$name" && cp "$run/judged_far.json" "../out/$name/"
             cp "../results/real/_judged_far_unprotected_photo${PHOTO}.json" ../out/
           done
+          if [ "$asked" = 0 ]; then echo "no picture of photo $PHOTO was found to ask about"; exit 1; fi
           exit $failed
         env:
           PHOTO: ${{ matrix.job.photo }}

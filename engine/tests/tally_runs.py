@@ -65,18 +65,19 @@ def main():
         eyes = run / "finders.json"
         kept = folder / f"_finders_unprotected_photo{done['photo']}.json"
         if eyes.exists() and kept.exists():
-            from finders_exam import tally
+            from finders_exam import MARKS, met_finders, standing, tally
 
             found = tally(json.loads(kept.read_text()), json.loads(eyes.read_text()))
-            met = json.loads((run / "results.json").read_text()).get("finders practised", ["u2netp"])
-            print("      main-subject AIs (33 travels, * never met), plain | stretched: " + ", ".join(
-                f"{'' if name in met or 'practised' in name else '*'}{name} {c['plain'][0]}/{c['plain'][1]} | {c['stretched'][0]}/{c['stretched'][1]}" for name, c in found.items()))
+            met = met_finders(json.loads((run / "results.json").read_text()))
+            print("      finders (33 travels, * never met, ~ same makers as one that was), plain | stretched: " + ", ".join(
+                f"{MARKS[standing(name, met)]}{name} {c['plain'][0]}/{c['plain'][1]} | {c['stretched'][0]}/{c['stretched'][1]}" for name, c in found.items()))
         taps, old = run / "phone_tap.json", folder / f"_phone_tap_unprotected_photo{done['photo']}.json"
         if taps.exists() and old.exists():
-            from finders_exam import tap_tally
+            from finders_exam import MARKS, met_finders, standing, tap_tally
 
             good, were = tap_tally(json.loads(old.read_text()), json.loads(taps.read_text()))
-            print(f"      *Google's tap-to-cut (33 travels, 5 taps): {good}/{were}")
+            mark = MARKS[standing("google tap", met_finders(json.loads((run / "results.json").read_text())))]
+            print(f"      {mark}Google's tap-to-cut (33 travels, 5 taps): {good}/{were}")
     print(f"together at {bar:g}: " + ", ".join(f"{name} {a}/{b} ({100 * a / max(1, b):.0f} in 100)" for name, (a, b) in total.items()))
 
 

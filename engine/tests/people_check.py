@@ -87,11 +87,11 @@ def first_look(name, x, real, valid):
     leaf = photo.clone().requires_grad_(True)
     begin = time.time()
     score = eye.score(leaf)
-    score.clamp(-5, 5).sum().backward()
+    score.sum().backward()
     took = time.time() - begin
     found = torch.nn.functional.interpolate(score.detach(), size=(h, w), mode="bilinear", align_corners=False)[0, 0].numpy() > 0
-    fits = match(found, person)
-    return fits > 0.6, f"fits {fits:.2f}, answer {tuple(score.shape)} from {float(score.detach().min()):.1f} to {float(score.detach().max()):.1f}, one practice look {took:.2f}s, slope {'reaches the photo' if float(leaf.grad.abs().max()) > 0 else 'IS LOST'}"
+    fits, slope = match(found, person), float(leaf.grad.abs().max())
+    return fits > 0.6 and 0 < slope < np.inf, f"fits {fits:.2f}, answer {tuple(score.shape)} from {float(score.detach().min()):.1f} to {float(score.detach().max()):.1f}, one practice look {took:.2f}s, slope {'reaches the photo' if 0 < slope < np.inf else 'IS LOST'}"
 
 
 def main():
@@ -111,7 +111,12 @@ def main():
     x, real, valid = shown(img, you, "nothing")
     print(f"photo {photo}: the person is {100 * you.mean():.0f}% of it (as the small finder sees it)", flush=True)
 
-    trouble, usable = [], []
+    asked = extra.get("teams", "g_selfie;lraspp;u2netp,u2net,isnet;all").split(";")
+    odd = {n for team in asked if team != "all" for n in team.split(",")} - set(FINDERS)
+    if odd:
+        raise SystemExit(f"unknown: {', '.join(sorted(odd))}; known: {', '.join(FINDERS)}")
+    # every file has to be here, or the table would quietly be a smaller one
+    usable, trouble = [], [f"{n} (no file)" for n in [*people.KINDS, "modnet", "pphumanseg"] if n not in people.here() + finders_here()]
     for name in people.here():
         try:
             works, line = first_look(name, x, real, valid)
@@ -126,10 +131,9 @@ def main():
     table = {"untouched": ask(eyes, img, you)}
     good = {n for n, v in table["untouched"].items() if np.mean(v) >= 0.6}
     print("\njudges on the untouched photo: " + ", ".join(f"{n} {np.mean(v):.2f}" for n, v in table["untouched"].items()), flush=True)
-    asked = extra.get("teams", "g_selfie;lraspp;u2netp,u2net,isnet;all").split(";")
     for team in asked:
         names = usable if team == "all" else team.split(",")
-        if set(names) - set(FINDERS) or set(names) & set(trouble) or not names:
+        if not names or any(n in people.KINDS and n not in usable for n in names):
             print(f"{team}: left out, not all of it runs here", flush=True)
             continue
         begin = time.time()

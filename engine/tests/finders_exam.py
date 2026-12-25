@@ -61,11 +61,40 @@ def exam(picture, you, eyes):
     return rows
 
 
+# Who made which finder. "Never met" is only said of one whose makers' other finders were not practised on either:
+# silueta is a shrunken copy of u2net and falls with it, which made an earlier "never met" number look too good.
+MAKERS = {name: maker for maker, names in {
+    "U-2-Net and its successors": ("u2netp", "u2net", "silueta", "u2net_human", "isnet"),
+    "Google": ("g_selfie", "g_parts", "g_deeplab", "g_touch", "google tap"),
+    "torchvision": ("lraspp", "deeplab_mobile", "deeplab_r50"),
+}.items() for name in names}
+MARKS = {"met": "", "related": "~", "never met": "*"}
+
+
+def standing(name, practised):
+    """How a finder stands to those a picture was practised on: "met", "related" (same makers) or "never met"."""
+    if name in practised:
+        return "met"
+    return "related" if name in MAKERS and MAKERS[name] in {MAKERS.get(p) for p in practised} else "never met"
+
+
+def met_finders(notes):
+    """The finders a picture was practised on, from its results.json (the oldest ones only knew u2netp)."""
+    if notes.get("random"):
+        return []
+    return notes.get("finders practised", ["u2netp"]) if notes.get("finder practised", True) else []
+
+
+def bare(rows):
+    """Older files called the small finder "u2netp (practised)", whether it was or not."""
+    return [[r[0], r[1].replace(" (practised)", ""), *r[2:]] for r in rows]
+
+
 def tally(before, after):
     """{finder: {"plain": (still good, were good), "stretched": ...}}, travel by travel."""
-    was = {(r[0], r[1]): r for r in before}
+    was = {(r[0], r[1]): r for r in bare(before)}
     out = {}
-    for row in after:
+    for row in bare(after):
         old = was.get((row[0], row[1]))
         if old is None:
             continue
@@ -113,9 +142,9 @@ def main():
     phone, can_tap = phone_judges_here()
     names = extra["finders"].split(",") if "finders" in extra else finders_here() + phone
     if not names or set(names) - set(FINDERS) - set(PHONE_FINDERS):
-        raise SystemExit(f"no never-practised finder to judge with; known: {', '.join([*FINDERS, *PHONE_FINDERS])}")
-    practised = R.Finder()
-    eyes = {"u2netp (practised)": lambda x: practised_answer(practised, x)}
+        raise SystemExit(f"no finder to judge with; known: {', '.join([*FINDERS, *PHONE_FINDERS])}")
+    small = R.Finder()
+    eyes = {"u2netp": lambda x: practised_answer(small, x)}
     eyes.update({name: OnnxFinder(name, threads).answer for name in names if name in FINDERS})
     cutter = None
     start = time.time()
@@ -132,7 +161,7 @@ def main():
                 print(f"    {name}: its layer {google.layer}{' (turned)' if google.turned else ''} is the person, match {google.found:.2f} on the untouched photo", flush=True)
             cutter = PhoneTap(x, real, R.inner_point(real)) if can_tap else False
         kept = run.parent / f"_finders_unprotected_photo{photo}.json"
-        before = json.loads(kept.read_text()) if kept.exists() else []
+        before = bare(json.loads(kept.read_text())) if kept.exists() else []
         missing = {n: e for n, e in eyes.items() if n not in {r[1] for r in before}}
         if missing:
             before += exam(img, you, missing)
@@ -144,9 +173,8 @@ def main():
         (run / "finders.json").write_text(json.dumps(after))
         print(f"{run.name}, photo {photo}: good outlines still made / made from the untouched photo, {len(R.BATTERY)} travels, {time.time() - start:.0f}s", flush=True)
         for name, counts in tally(before, after).items():
-            if name in notes.get("finders practised", ()):
-                name += " (practised)"
-            print(f"    {name:20s} plain {counts['plain'][0]:2d} / {counts['plain'][1]:2d}    stretched {counts['stretched'][0]:2d} / {counts['stretched'][1]:2d}", flush=True)
+            name += {"met": " (practised)", "related": " (same makers)", "never met": ""}[standing(name, met_finders(notes))]
+            print(f"    {name:26s} plain {counts['plain'][0]:2d} / {counts['plain'][1]:2d}    stretched {counts['stretched'][0]:2d} / {counts['stretched'][1]:2d}", flush=True)
         if cutter:
             old = run.parent / f"_phone_tap_unprotected_photo{photo}.json"
             if not old.exists():

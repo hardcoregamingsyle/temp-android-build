@@ -41,6 +41,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ready
+        with:
+          people: true
       - name: Google's plain runner
         run: |
           pip install --quiet ai-edge-litert "numpy==2.4.6" || pip install --quiet --no-deps ai-edge-litert backports.strenum protobuf
@@ -71,6 +73,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ready
+        with:
+          people: true
       - name: Practise and ask
         run: |
           cd engine

@@ -1,5 +1,9 @@
 name: ready
 description: Python, the libraries and the fetched AIs
+inputs:
+  people:
+    description: "true = the job makes no sense without the finders of people"
+    default: "false"
 runs:
   using: composite
   steps:
@@ -15,6 +19,7 @@ runs:
       with:
         path: models/weights/people
         key: people-${{ hashFiles('ci/get_people.py') }}
+        fail-on-cache-miss: ${{ inputs.people == 'true' }}
     - name: Are the finders of people here?
       shell: bash
       run: ls models/weights/people 2>/dev/null || echo "none on this machine; noise.yml and people.yml fetch them"

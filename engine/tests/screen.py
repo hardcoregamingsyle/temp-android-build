@@ -156,6 +156,8 @@ if any(n not in teachers for n in TEAM):
 img = R.load_photo(R.SAMPLES / R.PHOTOS[PHOTO])
 ref = R.consensus(img, [sams[n] for n in R.REFEREES], finder)
 students = [teachers[n] for n in TEAM]
+if len(FINDERS) > len(TEAM):
+    raise SystemExit(f"{len(FINDERS)} finders for {len(TEAM)} practised AIs: each AI takes one, the last ones would never be practised on")
 finder_crew = hard.finder_team(FINDERS)
 if any(f.tapped for f in finder_crew):
     raise SystemExit("a tap-to-cut model cannot stand in for the finder here; it belongs in the finder layer (finder_layer.py)")
@@ -314,7 +316,7 @@ show(f"PROTECTED, level {LEVEL}: PSNR {psnr:.1f} dB, SSIM {ssim:.3f}, average ch
     "views": None if RANDOM else VIEWS, "view_share": None if RANDOM else VIEW_SHARE, "picture": None if RANDOM else PICTURE,
     "finest": FINEST, "pna": None if RANDOM else PNA, "chroma": CHROMA, "focus": FOCUS, "random": RANDOM, "match": MATCH,
     "decay": None if RANDOM else DECAY, "skip": None if RANDOM else SKIP, "smooth": None if RANDOM else SMOOTH, "ghost": None if RANDOM else GHOST, "counter": None if RANDOM else COUNTER, "seed": SEED,
-    "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM, "finders practised": hard.plain_names(FINDERS) if FINDERS and not RANDOM else ["u2netp"],
+    "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM, "finders practised": [] if RANDOM or not FINDER else hard.plain_names(FINDERS) if FINDERS else ["u2netp"],
     "shift_size": cloaker.shift_size(), "before": before, "after": after, "pointed": seen, "pointed at the face": face_seen,
 }))
 print(f"done in {time.time() - t0:.0f}s", flush=True)
