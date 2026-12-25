@@ -30,6 +30,7 @@ FAKE_SECONDS = 25  # how long the pretend worker takes for a photo
 REAL = os.environ.get("REAL_WORKER") == "1"
 BEFORE = os.environ.get("BEFORE", "")
 SAMPLE = ROOT / "models" / "code" / "U-2-Net" / "test_data" / "test_human_images" / "photo-1552374196-c4e7ffc6e126.jpeg"
+PARTS = ROOT / "models" / "weights" / "google" / "selfie_multiclass_256x256.tflite"  # the body-parts model
 checks = []
 shots = 0
 
@@ -496,6 +497,11 @@ def update(helper, api):
 
 def main():
     WORK.mkdir(parents=True, exist_ok=True)
+    # People's laptops do not come with the body-parts model, and without it two of the three
+    # strengths must be grey. This machine may have it, so it is put aside for the visit.
+    aside = PARTS.with_suffix(".aside")
+    if REAL and PARTS.is_file():
+        PARTS.rename(aside)
     try:
         run()
     except Exception as error:
@@ -506,6 +512,9 @@ def main():
             (OUT / "phone_log.txt").write_text(adb("logcat", "-d", check=False, timeout=120)[-400000:], encoding="utf-8")
         except Exception:
             pass
+    finally:
+        if aside.is_file():
+            aside.rename(PARTS)
     good = sum(c["ok"] for c in checks)
     (OUT / "results.json").write_text(json.dumps(checks, indent=1), encoding="utf-8")
     print(f"\n{good} of {len(checks)} checks passed")
