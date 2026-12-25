@@ -15,12 +15,15 @@ import argparse
 import hashlib
 import subprocess
 import sys
+import time
 import urllib.request
+from http.client import HTTPException
 from importlib.util import find_spec
 from pathlib import Path
 
 MODELS = Path(__file__).resolve().parents[1] / "models"
 AGENT = "model-fetch/1.0"
+PAUSES = (3, 15, 60)  # seconds before a file is tried again: busy servers and dropped lines are common
 DRIVE = "https://drive.usercontent.google.com/download?export=download&confirm=t&id="
 GOOGLE = "https://storage.googleapis.com/mediapipe-models/image_segmenter"
 VISION = "https://download.pytorch.org/models"
@@ -74,7 +77,8 @@ GROUPS = {
             "model/TRACER.py": "20cb52399ee7cbaf2dd0e0737832cb8a0a1ee5bb35f70e7dd456a607e4d8b9ae",
             "modules/att_modules.py": "44e2f0dca5e68351441054bb25cd99e5a3672d98e3ef311b1b90f412d8571dfc",
             "modules/conv_modules.py": "3713311211a471bc6dca1714826cbac08047ad4c87909bbee79a3c0848c4d9c4",
-            "util/effi_utils.py": "a9db9a3e66a5715d8135e6dec7b5dc62087a58e4a57ba1e05073b61f3b2d9561"}),
+            "util/effi_utils.py": "a9db9a3e66a5715d8135e6dec7b5dc62087a58e4a57ba1e05073b61f3b2d9561",
+            "util/utils.py": "5665af1ee876cd9f4deca528769a64019c352d98132a749715325f6e905b51ac"}),
         *code("InSPyReNet", INSPYRENET, "InSPyReNet's own model code, which is run", {
             "transparent_background/InSPyReNet.py": "9bf8c73a361200888e48677c1df55b81bb1bdb669cfd91d73a01c01d24efbef4",
             "transparent_background/backbones/SwinTransformer.py": "c6f8311a8d94237bd00015ed9a58593fbfbad3b59ddfa890c39ee79ca6a9783e",
@@ -98,7 +102,18 @@ def install(package):
 
 
 def fetch(target, address, want):
-    """The file at its place, or an error and nothing kept."""
+    """The file at its place, after a few tries if need be, or an error and nothing kept."""
+    for pause in (*PAUSES, None):
+        try:
+            return fetch_once(target, address, want)
+        except (OSError, HTTPException) as error:
+            if pause is None:
+                raise OSError(str(error) or type(error).__name__) from error
+            print(f"               {str(error) or type(error).__name__}; trying again in {pause} s", flush=True)
+            time.sleep(pause)
+
+
+def fetch_once(target, address, want):
     kind, right = want.split(":")
     part = target.with_name(target.name + ".part")
     target.parent.mkdir(parents=True, exist_ok=True)

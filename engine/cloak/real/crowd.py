@@ -117,7 +117,7 @@ class Tracer(Eye):
 
     name = "tracer"
     file = FOLDER / "TRACER-Efficient-0.pth"
-    code = tuple(CODE / "TRACER" / f for f in ("model/EfficientNet.py", "model/TRACER.py", "modules/att_modules.py", "modules/conv_modules.py", "util/effi_utils.py"))
+    code = tuple(CODE / "TRACER" / f for f in ("model/EfficientNet.py", "model/TRACER.py", "modules/att_modules.py", "modules/conv_modules.py", "util/effi_utils.py", "util/utils.py"))
     side = 320
 
     def build(self):

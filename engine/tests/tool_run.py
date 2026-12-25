@@ -4,6 +4,7 @@
 
 The photo file goes in as it is, at its own size; the finished .jpg is what the phone would get back.
 While it works, the progress file is read like the server reads it: it must never go back and never pass 1.
+The best finder layer this machine has the files for must be the one that ran, not one that stepped in for it.
 For the judges the .jpg is then shrunk to the bench's size, as an app does with a phone photo
 (photoN_protected.png, results.json in the run folder; rejudge.py, finders_exam.py and facecut.py take it from there).
 """
@@ -72,12 +73,15 @@ def main():
     noise = 10 * np.log10(255**2 / np.mean((a - b) ** 2)) if a.shape == b.shape else float("nan")
     layer = report.get("finder_layer", "")
     met = layer.split("practised on ", 1)[1].split(", ") if "practised on " in layer else []
-    notes = {"photo": photo, "practised": list(protect_photo.TEAM), "finders practised": met, "level": level, "dB": round(float(noise), 2),
+    best = list(protect_photo.layers_now()[0][0])
+    notes = {"photo": photo, "practised": list(protect_photo.TEAM), "finders practised": met, "level": level, "psnr": round(float(noise), 2),
              "seconds": round(time.time() - began), "memory GB": round(memory, 1), "progress never goes back": steady, "size": list(full.size), "tool": report}
     (run / "results.json").write_text(json.dumps(notes, indent=1), encoding="utf-8")
     print(json.dumps(notes, indent=1))
     if not steady:
         raise SystemExit("the progress bar went back or passed 1")
+    if met != best and layer != "left out":
+        raise SystemExit(f"another finder layer stepped in ({layer or 'none'}); this machine has the files for: {', '.join(best)}")
 
 
 if __name__ == "__main__":
