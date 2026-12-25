@@ -3,7 +3,8 @@
     python test/phone_test.py <app.apk> <folder for pictures and results>
 
 The real laptop helper runs on this machine with a pretend worker, which hands every
-photo back unchanged. The virtual phone reaches this machine at 10.0.2.2. Every step is
+photo back unchanged (with REAL_WORKER=1: with the real noise tool, cut down to a few steps,
+and one photo). The virtual phone reaches this machine at 10.0.2.2. Every step is
 checked and the screens are saved as pictures. Exit code 0 = every check passed.
 """
 import json
@@ -25,6 +26,8 @@ WORK = OUT / "work"
 PKG = "local.cloak"
 PORT = 8443
 FAKE_SECONDS = 25  # how long the pretend worker takes for a photo
+REAL = os.environ.get("REAL_WORKER") == "1"
+SAMPLE = ROOT / "models" / "code" / "U-2-Net" / "test_data" / "test_human_images" / "photo-1552374196-c4e7ffc6e126.jpeg"
 checks = []
 shots = 0
 
@@ -150,7 +153,7 @@ class Helper:
         self.jobs = WORK / "jobs"
         self.proc = subprocess.Popen(
             [sys.executable, str(ROOT / "server" / "cloak_server.py"), "--host", "127.0.0.1", "--port", str(PORT),
-             "--worker", str(ROOT / "server" / "fake_worker.py"), "--python", sys.executable,
+             "--worker", str(ROOT / ("test/short_worker.py" if REAL else "server/fake_worker.py")), "--python", sys.executable,
              "--state", str(WORK / "state"), "--jobs", str(self.jobs)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
         threading.Thread(target=self._read, daemon=True).start()
@@ -197,11 +200,16 @@ def make_photos():
         return img
 
     side = scene((2000, 3000), 0)
+    if REAL:  # the real tool needs a person in the photo: a public sample photo
+        side = Image.open(SAMPLE).convert("RGB")
+        side = side.resize((1500, round(1500 * side.height / side.width)), Image.LANCZOS)
     exif = Image.Exif()
     exif[0x0112] = 6  # "turn me a quarter to be upright"
     exif[0x010F] = "SecretCamera"
     exif.get_ifd(0x8825).update({1: "N", 2: (0.0, 0.0, 1.0), 3: "E", 4: (0.0, 0.0, 1.0)})
     side.rotate(90, expand=True).save(WORK / "photo_a.jpg", quality=93, exif=exif)
+    if REAL:
+        return {"photo_a.jpg": side.size}
     grain = Image.merge("RGB", [Image.effect_noise((4000, 3000), 30) for _ in range(3)])
     big = Image.blend(scene((4000, 3000), 1), grain, 0.35)
     big.save(WORK / "photo_b.jpg", quality=93)
@@ -240,7 +248,11 @@ def same_photo(name, saved, size):
     check(f"{name}: came back upright and at full size", got.size == size == sent.size, got.size)
     if got.size == sent.size:
         gap = max(ImageStat.Stat(ImageChops.difference(got.convert("RGB"), sent)).mean)
-        check(f"{name}: is the photo that was sent", gap < 2.0, f"average difference {gap:.2f} of 255")
+        if REAL:
+            check(f"{name}: is the photo that was sent, with noise in it", 0.05 < gap < 8.0, f"average difference {gap:.2f} of 255")
+            check(f"{name}: is a JPEG, as the real tool makes it", got.format == "JPEG" and saved.endswith(".jpg"), got.format)
+        else:
+            check(f"{name}: is the photo that was sent", gap < 2.0, f"average difference {gap:.2f} of 255")
     raw = local.read_bytes()
     clean = b"SecretCamera" not in raw and b"eXIf" not in raw and not dict(got.getexif())
     check(f"{name}: no place, camera or date left inside", clean)
@@ -289,6 +301,7 @@ def run():
     for setting in ("global window_animation_scale 0", "global transition_animation_scale 0",
                     "global animator_duration_scale 0", "global hide_error_dialogs 1"):
         sh(f"settings put {setting}", check=False)
+    sh("svc power stayon true; settings put system screen_off_timeout 1800000", check=False)  # the real tool takes minutes
     sh("input keyevent 82; wm dismiss-keyguard", check=False)
     sizes = make_photos()
     helper = Helper()
@@ -346,7 +359,7 @@ def run():
         wait("^allow$").tap()
     wait(r"^Photo ", seconds=60, scroll=True)
     shot("sent")
-    wait("Saved to your gallery", seconds=120, scroll=True)
+    wait("Saved to your gallery", seconds=1200 if REAL else 120, scroll=not REAL)
     shot("saved")
     saved = gallery()
     check("the photo is saved in Pictures/Cloak", len(saved) == 1, saved)
@@ -354,6 +367,9 @@ def run():
         same_photo("photo_a.jpg", saved[0], sizes["photo_a.jpg"])
     time.sleep(2)
     check("and it is gone from the laptop", helper.waiting() == [], helper.waiting())
+    if REAL:
+        helper.say("quit")
+        return
 
     # ---- second photo, app closed while the laptop works
     put_on_phone("photo_b.jpg", api)

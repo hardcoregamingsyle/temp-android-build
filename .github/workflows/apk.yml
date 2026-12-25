@@ -58,6 +58,7 @@ jobs:
           - { api: "29", kind: default }
           - { api: "34", kind: google_apis }
           - { api: "36", kind: google_apis }
+          - { api: "34", kind: google_apis, real: "1" }  # with the real noise tool behind it
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -68,6 +69,16 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install --quiet pillow==13.0.0
+      - uses: actions/cache@v6
+        if: matrix.real == '1'
+        id: kept
+        with:
+          path: models
+          key: models-${{ hashFiles('ci/get_models.py') }}
+      - if: matrix.real == '1' && steps.kept.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_models.py models
+      - uses: ./.github/actions/ready
+        if: matrix.real == '1'
       - name: Which app file is tested
         run: |
           # A file signed on the laptop is the one people install: test exactly that one.
@@ -99,10 +110,12 @@ jobs:
           sleep 15
       - name: Use the app like a person would
         run: python test/phone_test.py apk/cloak.apk seen
+        env:
+          REAL_WORKER: ${{ matrix.real }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: phone-${{ matrix.api }}
+          name: phone-${{ matrix.api }}${{ matrix.real == '1' && '-real' || '' }}
           path: |
             seen/*.png
             seen/*.txt
