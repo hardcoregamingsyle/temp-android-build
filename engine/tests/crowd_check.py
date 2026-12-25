@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
+from cloak.memory import give_back, held  # noqa: E402
 from cloak.real import crowd  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 
@@ -109,7 +110,7 @@ def main():
     leaf = x[..., :h, :w]
     photo = Image.fromarray(np.rint(leaf[0].permute(1, 2, 0).numpy() * 255).astype(np.uint8))
     person = R.Finder().logits(x)[0, 0, :h, :w].numpy() > 0
-    trouble = []
+    trouble, start = [], time.time()
     for name in crowd.JUDGES:
         try:
             eye = crowd.JUDGES[name]()
@@ -133,6 +134,9 @@ def main():
             traceback.print_exc(limit=6, file=sys.stdout)
         if not good:
             trouble.append(name)
+        eye = None
+        give_back()
+        print(f"                {time.time() - start:.0f}s{held()}", flush=True)
     print("all five answer as their makers' programs do" if not trouble else f"TROUBLE: {trouble}", flush=True)
     sys.exit(1 if trouble else 0)
 

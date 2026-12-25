@@ -13,6 +13,10 @@ For every .tflite file in models/weights/google and models/weights/people (also 
     4. practise=1: a short practice of faint noise on the rebuilt model, judged by MediaPipe.
        If Google's own copy loses the person, the slopes are right as well
 
+Two of them cannot be compared step by step, and that is not counted as trouble: one has a step of
+Google's own that the plain runner does not know (its final answers are compared, part 3), and the
+newer tap-to-cut model is stored in whole numbers (it only judges, always in Google's own runner).
+
 Ends with an error if a part failed; the other parts are still done.
 """
 from __future__ import annotations
@@ -35,7 +39,7 @@ sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
 from cloak import finder_pass  # noqa: E402
-from cloak.real.judges import PHONE, PHONE_FINDERS, PhoneFinder, practised_answer  # noqa: E402
+from cloak.real.judges import PHONE, PHONE_FINDERS, PHONE_TAP, PhoneFinder, practised_answer  # noqa: E402
 from cloak.real.lite import KINDS, Lite, pick  # noqa: E402
 from cloak.real.people import FOLDER as PEOPLE  # noqa: E402
 from cloak.real.people import KINDS as FINDERS  # noqa: E402
@@ -78,6 +82,14 @@ def inventory(name, net, out):
         print(f"    UNKNOWN STEPS: {net.unknown()}", flush=True)
         for step in [s for s in file.steps if s.name in net.unknown()][:12]:
             print(f"        {step.name}: {' '.join(map(say, step.inputs))} -> {' '.join(map(say, step.outputs))} raw {step.custom.hex()}", flush=True)
+
+
+def beyond_the_plain_runner(name, net, asked):
+    """Why this file cannot be compared step by step, or None"""
+    own = sorted({s.name for s in net.file.steps if s.custom})
+    if own and name in asked:
+        return f"it has a step of Google's own ({', '.join(own)}); its final answers are compared below"
+    return "it is stored in whole numbers and only judges, in Google's own runner" if name.startswith(PHONE_TAP.stem) else None
 
 
 def pictures(net, photo):
@@ -211,7 +223,11 @@ def main():
         if net.unknown():
             trouble.append(f"{name}: unknown steps")
             continue
-        part(f"{name}: step by step", step_by_step, name, data, net, photo)
+        why = beyond_the_plain_runner(name, net, asked)
+        if why:
+            print(f"    not compared step by step: {why}", flush=True)
+        else:
+            part(f"{name}: step by step", step_by_step, name, data, net, photo)
         if name in asked:
             part(f"{name}: against MediaPipe", as_mediapipe, asked[name], extra.get("practise", "1") == "1")
     print("\nall parts went well" if not trouble else f"\nTROUBLE: {trouble}", flush=True)

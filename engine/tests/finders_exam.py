@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +35,8 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
-from cloak.real.judges import PHONE_FINDERS, PhoneFinder, PhoneTap, finder, finders_here, known_finders, phone_judges_here, practised_answer  # noqa: E402
+from cloak.memory import held  # noqa: E402
+from cloak.real.judges import PHONE_FINDERS, PhoneTap, finders_here, judge, known_finders, phone_judges_here  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 
 GOOD = 0.6
@@ -44,19 +46,25 @@ def match(mask, real):
     return float((mask & real).sum() / max(1, (mask | real).sum()))
 
 
-def exam(picture, you, eyes):
-    """[travel, finder, share of the person (plain), match (plain), match (stretched)]"""
-    rows = []
+def travelled(picture, you):
+    """[(travel, canvas, outline, valid)]: the picture after every travel that leaves something of the person"""
+    out = []
     for travel, remover in R.BATTERY.items():
         x, real, _, valid = edit(picture, travel, remover, you, None, R.TEST_SIZE, R.DEVICE)
-        if not real.any():
-            continue
-        for name, look in eyes.items():
-            sure = np.where(valid, look(x), 0.0)
-            plain = sure > 0.5
-            low, high = float(sure[valid].min()), float(sure[valid].max())
-            wide = valid & ((sure - low) / max(high - low, 1e-6) > 0.5)
-            rows.append([travel, name, float((plain & real).sum() / real.sum()), match(plain, real), match(wide, real)])
+        if real.any():
+            out.append((travel, x, real, valid))
+    return out
+
+
+def exam(looks, name, answer):
+    """[travel, finder, share of the person (plain), match (plain), match (stretched)]"""
+    rows = []
+    for travel, x, real, valid in looks:
+        sure = np.where(valid, answer(x), 0.0)
+        plain = sure > 0.5
+        low, high = float(sure[valid].min()), float(sure[valid].max())
+        wide = valid & ((sure - low) / max(high - low, 1e-6) > 0.5)
+        rows.append([travel, name, float((plain & real).sum() / real.sum()), match(plain, real), match(wide, real)])
     return rows
 
 
@@ -108,13 +116,11 @@ def tally(before, after):
     return out
 
 
-def tap_exam(picture, you, cutter):
+def tap_exam(looks, cutter):
     rows = []
-    for travel, remover in R.BATTERY.items():
-        x, real, _, valid = edit(picture, travel, remover, you, None, R.TEST_SIZE, R.DEVICE)
-        if real.any():
-            taps = [clicks[0] for clicks, _ in R.pointing(real)["tap"]]
-            rows += [[travel, i, match(mask & valid, real)] for i, mask in enumerate(cutter.cut(x, taps))]
+    for travel, x, real, valid in looks:
+        taps = [clicks[0] for clicks, _ in R.pointing(real)["tap"]]
+        rows += [[travel, i, match(mask & valid, real)] for i, mask in enumerate(cutter.cut(x, taps))]
     return rows
 
 
@@ -145,43 +151,40 @@ def main():
     names = extra["finders"].split(",") if "finders" in extra else finders_here() + phone
     if not names or set(names) - set(known_finders()) - set(PHONE_FINDERS):
         raise SystemExit(f"no finder to judge with; known: {', '.join([*known_finders(), *PHONE_FINDERS])}")
-    small = R.Finder()
-    eyes = {"u2netp": lambda x: practised_answer(small, x)}
-    eyes.update({name: finder(name, threads).answer for name in names if name not in PHONE_FINDERS})
-    cutter = None
+    names = ["u2netp", *(n for n in names if n not in PHONE_FINDERS), *(n for n in names if n in PHONE_FINDERS)]
     start = time.time()
     for run in runs:
         notes = json.loads((run / "results.json").read_text())
         photo = int(notes.get("photo", 1))
         img = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
         you = outline(photo, img, run.parent)
-        if cutter is None and (can_tap or set(names) & set(PHONE_FINDERS)):  # Google's: set up on the first untouched photo
-            x, real, *_ = edit(img, "nothing", R.BATTERY["nothing"], you, None, R.TEST_SIZE, R.DEVICE)
-            for name in [n for n in names if n in PHONE_FINDERS]:
-                google = PhoneFinder(name, x, real)
-                eyes[name] = google.answer
-                print(f"    {name}: its layer {google.layer}{' (turned)' if google.turned else ''} is the person, match {google.found:.2f} on the untouched photo", flush=True)
-            cutter = PhoneTap(x, real, R.inner_point(real)) if can_tap else False
-        kept = run.parent / f"_finders_unprotected_photo{photo}.json"
-        before = bare(json.loads(kept.read_text())) if kept.exists() else []
-        missing = {n: e for n, e in eyes.items() if n not in {r[1] for r in before}}
-        if missing:
-            before += exam(img, you, missing)
-            kept.write_text(json.dumps(before))
         picture = np.array(Image.open(run / f"photo{photo}_protected.png").convert("RGB"))
         if picture.shape != img.shape:
             raise SystemExit(f"{run}: the picture {picture.shape} does not fit the photo {img.shape}")
-        after = exam(picture, you, eyes)
+        x, real, *_ = edit(img, "nothing", R.BATTERY["nothing"], you, None, R.TEST_SIZE, R.DEVICE)
+        untouched, protected = travelled(img, you), travelled(picture, you)
+        kept = run.parent / f"_finders_unprotected_photo{photo}.json"
+        before = bare(json.loads(kept.read_text())) if kept.exists() else []
+        known, after = {r[1] for r in before}, []
+        for name in names:
+            with closing(judge(name, x, real, threads)) as eye:
+                if name not in known:
+                    before += exam(untouched, name, eye.answer)
+                    kept.write_text(json.dumps(before))
+                after += exam(protected, name, eye.answer)
+                about = f": its layer {eye.layer}{' (turned)' if eye.turned else ''} is the person, match {eye.found:.2f} on the untouched photo" if name in PHONE_FINDERS else " asked"
+            print(f"    {name}{about}, {time.time() - start:.0f}s{held()}", flush=True)
         (run / "finders.json").write_text(json.dumps(after))
         print(f"{run.name}, photo {photo}: good outlines still made / made from the untouched photo, {len(R.BATTERY)} travels, {time.time() - start:.0f}s", flush=True)
         for name, counts in tally(before, after).items():
             name += {"met": " (practised)", "related": " (related)", "never met": ""}[standing(name, met_finders(notes))]
             print(f"    {name:26s} plain {counts['plain'][0]:2d} / {counts['plain'][1]:2d}    stretched {counts['stretched'][0]:2d} / {counts['stretched'][1]:2d}", flush=True)
-        if cutter:
+        if can_tap:
             old = run.parent / f"_phone_tap_unprotected_photo{photo}.json"
-            if not old.exists():
-                old.write_text(json.dumps(tap_exam(img, you, cutter)))
-            taps = tap_exam(picture, you, cutter)
+            with closing(PhoneTap(x, real, R.inner_point(real))) as cutter:
+                if not old.exists():
+                    old.write_text(json.dumps(tap_exam(untouched, cutter)))
+                taps = tap_exam(protected, cutter)
             (run / "phone_tap.json").write_text(json.dumps(taps))
             good, were = tap_tally(json.loads(old.read_text()), taps)
             print(f"    Google's tap-to-cut  good stickers {good} / {were}, {time.time() - start:.0f}s", flush=True)

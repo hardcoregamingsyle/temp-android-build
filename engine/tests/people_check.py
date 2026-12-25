@@ -9,6 +9,7 @@ by ";", "all" = every one of them together) practises a faint layer of its own, 
 member, and EVERY judge says what it still finds. That gives one table: a line per team, a column per
 judge, in each cell how well the judge's outline still fits the person (100 = perfectly, 60 = still a
 good sticker), averaged over the picture as it is, saved as a middling JPEG and shrunk to half.
+The judges come last and one at a time: all of them open together need more memory than there is.
 "*" = practised on. Google's models are judged by Google's own runner, its tap-to-cut with five taps.
 No noise from the cut-out AIs is in these pictures; it is a quick look at what carries over.
 """
@@ -18,6 +19,7 @@ import json
 import sys
 import time
 import traceback
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -30,9 +32,10 @@ sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
 from cloak import finder_pass  # noqa: E402
+from cloak.memory import give_back, held  # noqa: E402
 from cloak.real import crowd, people  # noqa: E402
 from cloak.real.hard import FINDERS, finder_team  # noqa: E402
-from cloak.real.judges import PhoneFinder, PhoneTap, finder, finders_here, phone_judges_here, practised_answer  # noqa: E402
+from cloak.real.judges import PhoneTap, finders_here, judge, phone_judges_here, practised_answer  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 
 TRAVELS = ("nothing", "jpeg 50", "half size")
@@ -49,34 +52,16 @@ def shown(picture, you, travel):
     return x, real, valid
 
 
-def panel(img, you, threads):
-    """{judge: function(canvas, outline, valid) -> how well its outline fits}"""
-    x, real, valid = shown(img, you, "nothing")
-    own = R.Finder()
-    eyes = {"u2netp": lambda c, r, v: match((practised_answer(own, c) > 0.5) & v, r)}
-
-    def wrap(look):
-        return lambda c, r, v: match((look(c) > 0.5) & v, r)
-
-    for name in finders_here():
-        eyes[name] = wrap(finder(name, threads).answer)
-    phone, can_tap = phone_judges_here()
-    for name in phone:
-        google = PhoneFinder(name, x, real)
-        eyes[name] = wrap(google.answer)
-    if can_tap:
-        cutter = PhoneTap(x, real, R.inner_point(real))
-        eyes["google tap"] = lambda c, r, v: float(np.mean([match(m & v, r) for m in cutter.cut(c, [t[0][0] for t in R.pointing(r)["tap"]])]))
-    return eyes
-
-
-def ask(eyes, picture, you):
-    out = {}
-    for travel in TRAVELS:
-        x, real, valid = shown(picture, you, travel)
-        for name, eye in eyes.items():
-            out.setdefault(name, []).append(eye(x, real, valid))
-    return out
+def ask(name, looks, threads):
+    """{picture: [how well this judge's outline fits, travel by travel]}; `looks` is {picture: [(canvas, outline, valid)]}"""
+    x, real, _ = looks["untouched"][0]
+    if name == "google tap":
+        with closing(PhoneTap(x, real, R.inner_point(real))) as eye:
+            def fits(c, r, v):
+                return float(np.mean([match(m & v, r) for m in eye.cut(c, [t[0][0] for t in R.pointing(r)["tap"]])]))
+            return {of: [fits(*look) for look in travels] for of, travels in looks.items()}
+    with closing(judge(name, x, real, threads)) as eye:
+        return {of: [match((eye.answer(c) > 0.5) & v, r) for c, r, v in travels] for of, travels in looks.items()}
 
 
 def first_look(name, x, real, valid):
@@ -133,11 +118,10 @@ def main():
             trouble.append(name)
             print(f"    {name:15s} does not run:", flush=True)
             traceback.print_exc(limit=3, file=sys.stdout)
+        give_back()
+    print(f"practising{held()}", flush=True)
 
-    eyes = panel(img, you, threads)
-    table = {"untouched": ask(eyes, img, you)}
-    good = {n for n, v in table["untouched"].items() if np.mean(v) >= 0.6}
-    print("\njudges on the untouched photo: " + ", ".join(f"{n} {np.mean(v):.2f}" for n, v in table["untouched"].items()), flush=True)
+    looks, about = {"untouched": [shown(img, you, t) for t in TRAVELS]}, {}
     for team in asked:
         names = usable if team == "all" else team.split(",")
         if not names or any(n in PARTNERS and n not in usable for n in names):
@@ -146,13 +130,32 @@ def main():
         begin = time.time()
         crew = finder_team(names)
         picture = finder_pass.practise(img, img, you, crew if len(crew) > 1 else crew[0], steps=steps * len(crew), limit=limit, **more)
-        spent = time.time() - begin
+        del crew
+        give_back()
         Image.fromarray(picture).save(out / f"photo{photo}_{team.replace(',', '+')}.png")
-        table[team] = ask(eyes, picture, you)
-        cells = "  ".join(f"{n}{'*' if n in names else ''} {100 * np.mean(v):.0f}" for n, v in table[team].items() if n in good)
+        looks[team] = [shown(picture, you, t) for t in TRAVELS]
         gap = np.abs(picture.astype(int) - img.astype(int)).max(2).mean()
-        print(f"{team} ({spent:.0f}s, average change {gap:.2f}):\n        {cells}", flush=True)
+        about[team] = names, f"{time.time() - begin:.0f}s, average change {gap:.2f}"
+        print(f"    {team}: {about[team][1]}{held()}", flush=True)
+
+    table, begin = {of: {} for of in looks}, time.time()
+    phone, can_tap = phone_judges_here()
+    print("judging: untouched photo, then each team's picture", flush=True)
+    for name in ["u2netp", *finders_here(), *phone, *(["google tap"] if can_tap else [])]:
+        try:
+            for of, fits in ask(name, looks, threads).items():
+                table[of][name] = fits
+        except Exception:  # noqa: BLE001  the other judges are still worth hearing
+            trouble.append(f"{name} (as a judge)")
+            traceback.print_exc(limit=3, file=sys.stdout)
+            continue
+        print(f"    {name:15s} {' '.join(f'{100 * np.mean(row[name]):3.0f}' for row in table.values())}   {time.time() - begin:.0f}s{held()}", flush=True)
         (out / f"photo{photo}.json").write_text(json.dumps(dict(photo=photo, steps=steps, limit=limit, how=more, travels=TRAVELS, table=table, usable=usable, trouble=trouble)))
+    good = {n for n, v in table["untouched"].items() if np.mean(v) >= 0.6}
+    print("\njudges on the untouched photo: " + ", ".join(f"{n} {np.mean(v):.2f}" for n, v in table["untouched"].items()), flush=True)
+    for team, (names, line) in about.items():
+        cells = "  ".join(f"{n}{'*' if n in names else ''} {100 * np.mean(v):.0f}" for n, v in table[team].items() if n in good)
+        print(f"{team} ({line}):\n        {cells}", flush=True)
     print("\nall of them run" if not trouble else f"\nTROUBLE: {trouble}", flush=True)
     sys.exit(1 if trouble else 0)
 

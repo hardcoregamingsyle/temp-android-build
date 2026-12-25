@@ -74,7 +74,6 @@ class Touch(Phone):
     name = "g_touch"
     file = FOLDER / "magic_touch.tflite"
     side = 512
-    mine = (1,)
     tapped = True
     dot = 1.5  # pixels of its 512
     tap = (0.5, 0.5)  # across, down; set anew for every look

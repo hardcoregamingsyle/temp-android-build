@@ -26,6 +26,9 @@ Google's runtime (pip package mediapipe):
 
 A model counts only once its weights file is in models/weights; without it nothing
 changes for the rest of the project.
+
+Finders are opened one at a time (judge) and closed again: the big ones need gigabytes for one
+answer, and all of them open together left a computer with 15 GB of memory 0.2 GB.
 """
 from __future__ import annotations
 
@@ -33,10 +36,12 @@ import numpy as np
 import torch
 from PIL import Image
 
+from ..memory import give_back
 from . import crowd
 from .base import WEIGHTS, RealSam, load_state, photo_extent, use_code
 from .mobile_sam import MobileSam
 from .sam2_tiny import Sam2Tiny
+from .u2netp import Finder
 
 
 class SamVitB(MobileSam):
@@ -152,8 +157,13 @@ def known_finders():
     return [*FINDERS, *crowd.JUDGES]
 
 
-def finder(name, threads=2):
-    """One of known_finders(), ready to be asked: .answer(canvas)"""
+def judge(name, x, real, threads=2):
+    """A finder ready to be asked: .answer(canvas) says how sure it is, per pixel. Open one, ask everything, .close() it.
+    Google's are set up on the untouched photo `x` and the person's outline `real`; the others need neither."""
+    if name == Finder.name:
+        return OwnFinder()
+    if name in PHONE_FINDERS:
+        return PhoneFinder(name, x, real)
     return OnnxFinder(name, threads) if name in FINDERS else CrowdFinder(name)
 
 
@@ -171,6 +181,20 @@ def _spread(out, x):
     return full
 
 
+class OwnFinder:
+    """The project's own small finder, asked like the others."""
+
+    def __init__(self):
+        self.name, self.net = Finder.name, Finder()
+
+    def answer(self, x):
+        return practised_answer(self.net, x)
+
+    def close(self):
+        self.net = None
+        give_back()
+
+
 class OnnxFinder:
     def __init__(self, name, threads=2):
         import onnxruntime
@@ -181,6 +205,7 @@ class OnnxFinder:
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = threads
         options.log_severity_level = 3
+        options.enable_cpu_mem_arena = options.enable_mem_pattern = False  # (else it keeps the most it ever needed; the answers are the same)
         self.session = onnxruntime.InferenceSession(str(file), options, providers=["CPUExecutionProvider"])
         self.entry = self.session.get_inputs()[0].name
 
@@ -200,6 +225,10 @@ class OnnxFinder:
             out = 1.0 / (1.0 + np.exp(-out))
         return _spread(out, x)
 
+    def close(self):
+        self.session = None
+        give_back()
+
 
 class CrowdFinder:
     """One of crowd.py's, asked the way its makers do it."""
@@ -209,6 +238,10 @@ class CrowdFinder:
 
     def answer(self, x):
         return _spread(self.eye.sure(_photo(x)), x)
+
+    def close(self):
+        self.eye = None
+        give_back()
 
 
 PHONE = WEIGHTS / "google"
@@ -278,6 +311,10 @@ class PhoneFinder:
         layer = self._layers(x)[self.layer]
         return 1.0 - layer if self.turned else layer
 
+    def close(self):
+        self.net.close()
+        give_back()
+
 
 class PhoneTap:
     """Google's tap-to-cut model for phones."""
@@ -308,6 +345,10 @@ class PhoneTap:
             mask = _on_canvas(self.net.segment([stroke]).numpy_view(), x) > 0.5
             out.append(~mask if self.turned else mask)
         return out
+
+    def close(self):
+        getattr(self.net, "close", lambda: None)()
+        give_back()
 
 
 @torch.no_grad()
