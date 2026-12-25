@@ -34,7 +34,7 @@ from cloak.transforms import EDITS as T_EDITS  # noqa: E402
 
 PRACTISED, LEVEL, STEPS, OUT = sys.argv[2], sys.argv[3], int(sys.argv[4]), Path(sys.argv[5])
 EXTRA_ARGS = dict(a.split("=", 1) for a in sys.argv[6:])
-KNOWN = {"views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "facegrain", "ghost", "counter", "finders", "rotate", "samples"}
+KNOWN = {"margin", "views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "facegrain", "ghost", "counter", "finders", "rotate", "samples"}
 if set(EXTRA_ARGS) - KNOWN:
     raise SystemExit(f"unknown settings: {sorted(set(EXTRA_ARGS) - KNOWN)}")
 TEAM = [n for n in PRACTISED.split(",") if n]  # may hold toughened AIs ("mobilesam_h", see cloak/real/hard.py)
@@ -96,9 +96,12 @@ SEAM = float(EXTRA_ARGS.get("seam", 0.0))  # least allowance along the seams bet
 CLOUD = float(EXTRA_ARGS.get("cloud", 0.0))  # grid-free noise layers (1 is right; 0 = square cells)
 FACE = tuple(float(v) for v in EXTRA_ARGS["face"].split(",")) if "face" in EXTRA_ARGS else None  # left,top,right,bottom of the face as shares of the photo
 FACEASKS = switch("faceasks")  # also practise someone going for the FACE (a tap on it, a box round it); needs zones=
-ASKS = EXTRA_ARGS.get("asks", "all")  # which ways of pointing are practised: all = five clicks, taps and boxes alike; app = what a sticker app does (its own clicks, lone taps, one sloppy box)
-if ASKS not in ("all", "app"):
-    raise SystemExit("asks= is all or app")
+ASKS = EXTRA_ARGS.get("asks", "all")  # which ways of pointing are practised: all = five clicks, taps and boxes alike; app = what a sticker app does (its own clicks, lone taps, one sloppy box); hard = what still works on never-met AIs (three sets of five clicks, two boxes, one tap)
+if ASKS not in ("all", "app", "hard"):
+    raise SystemExit("asks= is all, app or hard")
+MARGIN = float(EXTRA_ARGS.get("margin", 2.0))  # how clearly every pixel of you must read "no" (an AI's raw score; 0 = undecided) before the practice is content
+if MARGIN < 0:
+    raise SystemExit("margin= is a number from 0 up")
 FACEGOAL = EXTRA_ARGS.get("facegoal", "hide")  # with faceasks=1: hide = the face must be out of the answer; spoil = or the answer is half not-you
 if FACEGOAL not in ("hide", "spoil"):
     raise SystemExit("facegoal must be hide or spoil")
@@ -227,6 +230,7 @@ for student in students:
     student.face_questions = FACEASKS
     student.face_goal = FACEGOAL
     student.ask_mix = ASKS
+    student.sure_no = MARGIN
     quiet += student.pay_no_attention(PNA)
     wired = student.tricks(decay=DECAY, skip=SKIP)
     if DECAY < 1.0 or SKIP < 1.0:
@@ -326,7 +330,7 @@ show(f"PROTECTED, level {LEVEL}: PSNR {psnr:.1f} dB, SSIM {ssim:.3f}, average ch
     "views": None if RANDOM else VIEWS, "view_share": None if RANDOM else VIEW_SHARE, "picture": None if RANDOM else PICTURE,
     "finest": FINEST, "pna": None if RANDOM else PNA, "chroma": CHROMA, "focus": FOCUS, "random": RANDOM, "match": MATCH,
     "decay": None if RANDOM else DECAY, "skip": None if RANDOM else SKIP, "smooth": None if RANDOM else SMOOTH, "ghost": None if RANDOM else GHOST, "counter": None if RANDOM else COUNTER, "samples": SAMPLES, "seed": SEED,
-    "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "facegrain": FACEGRAIN, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM, "finders take turns": ROTATE and not RANDOM, "finders practised": [] if RANDOM or not FINDER else hard.plain_names(FINDERS) if FINDERS else ["u2netp"],
+    "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "facegrain": FACEGRAIN, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "margin": MARGIN, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM, "finders take turns": ROTATE and not RANDOM, "finders practised": [] if RANDOM or not FINDER else hard.plain_names(FINDERS) if FINDERS else ["u2netp"],
     "shift_size": cloaker.shift_size(), "before": before, "after": after, "pointed": seen, "pointed at the face": face_seen,
 }))
 print(f"done in {time.time() - t0:.0f}s", flush=True)

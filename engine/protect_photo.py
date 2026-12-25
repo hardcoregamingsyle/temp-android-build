@@ -7,7 +7,8 @@
 Levels (what the noise may touch):
     clean     face and all bare skin stay exactly as they are; the noise sits on
               clothes, hair and background
-    balanced  the face stays exactly as it is; the rest may carry noise
+    balanced  the face stays as it is (at most one step of 255, which nobody sees);
+              the rest may carry noise
     strong    everything may carry noise (marks can show on skin)
 
 clean and balanced need to know where face, skin, clothes and hair are: a parts
@@ -21,7 +22,8 @@ and one plain line on stderr saying why.
 The work has two parts. First the cut-out AIs (the ones that cut round whatever
 is tapped or boxed): three of them are practised on in turn. Then a second, very
 faint layer against the "main subject" finder behind an automatic sticker button
-(cloak/finder_pass.py), which the first part leaves untouched.
+(cloak/finder_pass.py), which the first part leaves untouched. How good that layer
+is depends on how many such finders' files are on the laptop (FINDER_TEAM below).
 
 The recipe is the bench's (tests/screen.py, tests/finder_layer.py):
 tests/recipe_check.py compares the settings one by one, so that what was measured
@@ -43,11 +45,18 @@ STEPS = 450  # practice steps of the measured run (150 for each of the three)
 # How each of them is practised on, the way tests/screen.py set them up for the measured runs
 # (recipe_check.py compares these too): pointing at the person only, the other aims and tricks
 # off. The sticker button's "main subject" finder gets its own layer afterwards.
-PRACTICE = dict(finder=False, picture=0.0, picture_on_you=False, app_clicks=False, ask_mix="all", face_questions=False,
+PRACTICE = dict(finder=False, picture=0.0, picture_on_you=False, app_clicks=False, ask_mix="all", margin=2.0, face_questions=False,
                 face_goal="hide", pay_no_attention=False, decay=1.0, skip=1.0)
-# The finder layer (cloak/finder_pass.py), as tests/finder_layer.py measured it: 150 looks, no
-# pixel moved by more than 2 steps of 255, 1 step on smooth background.
-FINDER_LAYER = dict(steps=150, limit=2.0, plain=1.0)
+# The finder layer (cloak/finder_pass.py), as tests/finder_layer.py measured it: no pixel moved by more
+# than 2 steps of 255 (up to 8 where the person is busiest and hides it), 1 step on smooth background.
+# It is practised on every finder of FINDER_TEAM; a finder is only fooled when it, or a near copy, was
+# practised on. When one of their files is not on the laptop, the small layer below is used instead.
+FINDER_TEAM = ("u2netp", "u2net", "isnet")
+FINDER_LAYER = dict(steps=400, limit=2.0, plain=1.0, reframe=True, busiest=8.0, looks=2)
+SMALL_TEAM = ("u2netp",)
+SMALL_LAYER = dict(steps=150, limit=2.0, plain=1.0)
+LAYER_TIME = {FINDER_TEAM: 0.75, SMALL_TEAM: 0.05}  # how long the layer takes, as a share of the first part's time (both at their full steps, same machines)
+FACE_MOST = 1.0  # balanced: the finder layer may still change the face, by one step of 255, which nobody sees
 LONGEST = 4096  # no side of the photo longer than this
 # A photo whose longest side is shorter than this is enlarged to it first. Protected at its own
 # small size, much of the noise is lost: on a 512-pixel photo the sticker button's finder still
@@ -90,6 +99,16 @@ def levels_now():
     except Exception:
         ready = False
     return list(LEVELS) if ready else ["strong"]
+
+
+def finder_layer_now():
+    """(the finders to practise the last layer on, its settings): the measured layer when all its files are here."""
+    from cloak.real.hard import FINDERS
+
+    files = [getattr(FINDERS[name], "file", None) for name in FINDER_TEAM]
+    if all(file is None or file.is_file() for file in files):
+        return FINDER_TEAM, FINDER_LAYER
+    return SMALL_TEAM, SMALL_LAYER
 
 
 class Progress:
@@ -177,6 +196,7 @@ def untouched_parts(level, zones, shape):
 
     The same parts the level shields from the first part's noise: the face (clean
     and balanced) and bare skin (clean), with a few pixels to spare all round.
+    (balanced: see face_ceiling, one step is allowed there.)
     None when the level shields nothing.
     """
     import numpy as np
@@ -189,6 +209,14 @@ def untouched_parts(level, zones, shape):
     spare = max(3, int(0.006 * max(shape[:2]))) | 1
     grown = Image.fromarray(kept.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(spare))
     return 1.0 - np.asarray(grown, np.float32) / 255.0
+
+
+def face_ceiling(level, zones, shape):
+    """The most steps of 255 the finder layer may change each pixel by, for the level that shields the face only; else None."""
+    import numpy as np
+
+    kept = untouched_parts(level, zones, shape) if level == "balanced" else None
+    return None if kept is None else np.where(kept == 0, np.float32(FACE_MOST), np.float32(255))
 
 
 def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=None, parts_file="parts.png", finder_steps=None):
@@ -206,10 +234,14 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
     import run_real as R
     from cloak import finder_pass
     from cloak.engine import Cloaker
+    from cloak.real.hard import finder_team
 
     tell = tell or (lambda *a, **k: None)
-    finder_steps = FINDER_LAYER["steps"] if finder_steps is None else finder_steps
-    main_share = 0.90 if finder_steps else 0.97  # of the progress bar; the finder layer is quick next to the first part
+    names, layer_settings = finder_layer_now()
+    finder_steps = layer_settings["steps"] if finder_steps is None else finder_steps
+    # the layer's time in steps of the first part, and what is left of the progress bar for that first part
+    layer_as_steps = LAYER_TIME.get(tuple(names), 0.75) * STEPS * finder_steps / layer_settings["steps"]
+    main_share = 0.95 * steps / (steps + layer_as_steps) if finder_steps else 0.97
     torch.set_num_threads(threads or max(2, (os.cpu_count() or 4) // 2))
     tell(0.0, "Getting ready", force=True)
     if level != "strong" and not zones:
@@ -234,6 +266,7 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
         student.picture_on_you = PRACTICE["picture_on_you"]
         student.middle_clicks = PRACTICE["app_clicks"]
         student.ask_mix = PRACTICE["ask_mix"]
+        student.sure_no = PRACTICE["margin"]
         student.face_questions = PRACTICE["face_questions"]
         student.face_goal = PRACTICE["face_goal"]
         student.pay_no_attention(PRACTICE["pay_no_attention"])
@@ -243,8 +276,8 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
     start = time.time()
 
     def progress(step, total, loss):
-        left = (time.time() - start) / max(1, step) * (total - step)
-        tell(0.02 + main_share * step / total, f"Working: step {step} of {total}", eta=left * (1.1 if finder_steps else 1.0))
+        left = (time.time() - start) / max(1, step) * (total - step + layer_as_steps)
+        tell(0.02 + main_share * step / total, f"Working: step {step} of {total}", eta=left)
 
     tell(0.02, "Working", force=True)
     cloaker.run(progress=progress)
@@ -258,15 +291,21 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
             tell(0.02 + main_share + (0.97 - main_share) * step / total, f"Finishing: step {step} of {total}", eta=left)
 
         tell(0.02 + main_share, "Finishing", force=True)
-        try:
-            out = finder_pass.practise(rgb, out, you, finder, steps=finder_steps, limit=FINDER_LAYER["limit"], plain=FINDER_LAYER["plain"],
-                                       free=untouched_parts(level, zones, rgb.shape), seed=seed, progress=finishing)
-            layer = "added"
-        except Exception:  # hours of work are in `out`: a failure here must not throw them away
-            import traceback
+        free = untouched_parts(level, zones, rgb.shape) if level == "clean" else None
+        ways = [(names, {**layer_settings, "steps": finder_steps})]
+        if names != SMALL_TEAM:  # should the full layer fail (too little memory, a broken file), the small one still can
+            ways.append((SMALL_TEAM, SMALL_LAYER))
+        for team, how in ways:
+            try:
+                eyes = finder if team == SMALL_TEAM else finder_team(team)
+                out = finder_pass.practise(rgb, out, you, eyes, **how, free=free, most=face_ceiling(level, zones, rgb.shape), seed=seed, progress=finishing)
+                layer = f"added, practised on {', '.join(team)}"
+                break
+            except Exception:  # hours of work are in `out`: a failure here must not throw them away
+                import traceback
 
-            traceback.print_exc()
-            layer = "failed"
+                traceback.print_exc()
+                layer = "failed"
     tell(0.99, "Saving", eta=2, force=True)
     return out, {"person": float(you.mean()), "change": float(np.abs(out.astype(int) - rgb.astype(int)).mean()), "seconds": time.time() - start,
                  "finder_layer": layer}

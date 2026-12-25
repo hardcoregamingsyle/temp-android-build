@@ -177,6 +177,7 @@ class Segmenter(Surrogate):
 
     prompted = True  # False for models that only find "the main subject"
     feature_weight = 0.5
+    sure_no = 2.0  # "hide": every pixel of you must read "no" at least this clearly (0 = undecided). More = the practice goes on after you are just barely out
     # "fake": make the made-up subject the answer. "hide": first make YOU drop out
     # of the answer, then give it something else to hold on to.
     objective = "fake"
@@ -254,8 +255,8 @@ class Segmenter(Surrogate):
         """
         size = logits.shape[-2:]
         real, valid = _fit(scene.real if who is None else who, size), _fit(scene.valid, size)
-        # Every pixel of you must read clearly "no" (below -2), however big you are.
-        hide = (F.relu(logits + 2.0) * real).sum() / (real.sum() + 1.0)
+        # Every pixel of you must read clearly "no" (below -sure_no), however big you are.
+        hide = (F.relu(logits + self.sure_no) * real).sum() / (real.sum() + 1.0)
         if not want_other:
             prob = torch.sigmoid(logits) * valid
             whole = 4.0 * F.relu(prob.sum() / (valid.sum() + 1.0) - 0.3)

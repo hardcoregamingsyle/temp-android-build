@@ -11,8 +11,8 @@ holds after each of the battery's 33 travels, done with real image software:
 "<share of the person in the finder's answer>%/<match with the true outline>".
 A travel counts as "still good" for a sticker when the match is 0.6 or more.
 
-steps, limit and plain default to the app's (protect_photo.FINDER_LAYER), so a run
-without them measures what the app does; recipe_check.py holds the measured values.
+steps, limit and plain default to those of the app's small layer (protect_photo.SMALL_LAYER);
+the arguments of the run the app's full layer was measured with are in recipe_check.py.
 level= with zones=   the layer leaves the level's shielded parts alone, as the app does
                      (protect_photo.untouched_parts): clean = face and bare skin, balanced = face
                      (zones=auto: the photo's own map, made with the body-parts model when there is none yet)
@@ -65,6 +65,16 @@ from finders_exam import met_finders, outline  # noqa: E402
 REAL = TESTS.parent.parent / "results" / "real"
 JUDGE = int(EXTRA.get("judge", 1))
 FULL = EXTRA.get("full", "0") == "1"
+
+
+def settings(extra):
+    """(the finders to practise on, how) for these arguments; recipe_check.py reads this as well"""
+    how = {k: type(v)(extra.get(k, v)) for k, v in protect_photo.SMALL_LAYER.items()}
+    if extra.get("reframe", "0") == "1":
+        how.update(reframe=True, busiest=float(extra.get("busiest", 8)), looks=int(extra.get("looks", 2)))
+    if extra.get("even", "0") == "1":  # several finders: equal pushes, and more turns for those that still see the person
+        how["even"] = True
+    return tuple(extra.get("team", "u2netp").split(",")), how
 
 
 def judge(finder, picture, img, you, label):
@@ -129,21 +139,15 @@ def main():
         judge(finder, img, img, you, f"untouched photo {PHOTO}")
         if base is not img:
             judge(finder, base, img, you, "the picture started from")
-    layer = protect_photo.FINDER_LAYER
-    steps, limit, plain = int(EXTRA.get("steps", layer["steps"])), float(EXTRA.get("limit", layer["limit"])), float(EXTRA.get("plain", layer["plain"]))
+    names, how = settings(EXTRA)
+    steps, limit, plain = how["steps"], how["limit"], how["plain"]
     start = time.time()
 
     def progress(step, total):
         if step % 25 == 0 or step == total:
             print(f"    step {step}/{total}, {time.time() - start:.0f}s", flush=True)
 
-    more = {}
-    if EXTRA.get("reframe", "0") == "1":
-        more = dict(reframe=True, busiest=float(EXTRA.get("busiest", 8)), looks=int(EXTRA.get("looks", 2)))
-    if EXTRA.get("even", "0") == "1":  # several finders: equal pushes, and more turns for those that still see the person
-        more["even"] = True
-    names = EXTRA.get("team", "u2netp").split(",")
-    out = finder_pass.practise(img, base, you, finder if names == ["u2netp"] else team(names), steps=steps, limit=limit, plain=plain, free=free, most=most, seed=int(EXTRA.get("seed", 0)), progress=progress, **more)
+    out = finder_pass.practise(img, base, you, finder if names == ("u2netp",) else team(names), free=free, most=most, seed=int(EXTRA.get("seed", 0)), progress=progress, **how)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(OUT)
     notes = OUT.parent / "results.json"
@@ -151,7 +155,7 @@ def main():
         run = json.loads(notes.read_text())
         shield = {k: EXTRA[k] for k in ("level", "facemost") if k in EXTRA}
         run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": plain_names([*met_finders(run), *names]),
-                    "finder layer": dict(steps=steps, limit=limit, plain=plain, **more, **shield)})
+                    "finder layer": {**how, **shield}})
         notes.write_text(json.dumps(run))
     label = f"finder layer (limit {limit:g}, smooth background {plain:g}, {steps} looks)" + (" on top of the base picture" if base is not img else "")
     if free is not None:

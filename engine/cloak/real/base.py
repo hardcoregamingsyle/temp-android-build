@@ -208,7 +208,7 @@ class RealSam(Segmenter):
     # works on AIs that were never practised on (see `tricks`). Neither changes
     # any answer the model gives when it is only judging.
     middle_clicks = False  # also practise clicks placed the way an app places them
-    ask_mix = "all"  # which ways of pointing are practised: "all" = 2 five-click sets, 2 taps, 2 boxes; "app" = what a sticker app does (see _questions)
+    ask_mix = "all"  # which ways of pointing are practised: "all" = 2 five-click sets, 2 taps, 2 boxes; "app" = what a sticker app does, "hard" = what still works on AIs that were never practised on (see _questions)
     face_questions = False  # also practise someone going for your FACE (a tap on it, a box round it); needs a parts map
     face_goal = "hide"  # what a face-aimed answer must be: "hide" = without the face; "spoil" = without the face OR half not-you (see hide_terms)
     decay = 1.0  # share of the noise's effect at an early layer that the rest of the model is shown
@@ -361,8 +361,21 @@ class RealSam(Segmenter):
                 (None if p is None else [(u * s, v * s) for u, v in p], None if b is None else tuple(v * s for v in b))
                 for p, b in asks
             ]
+        if self.ask_mix == "hard":
+            # On AIs that were never practised on, a lone tap is long beaten while several
+            # clicks on you and a box round you still work, so those get five of the six
+            # questions: two sets of clicks anywhere on you, an app's own set, two boxes.
+            middle = middle_points(scene.real, rng, jitter=0.02)
+            clicks = [[pick_point(scene.real, rng) for _ in range(5)] for _ in range(2 if len(middle) >= 3 else 3)]
+            clicks += [middle] if len(middle) >= 3 else []
+            asks = [(points, None) for points in (*clicks, [pick_point(scene.real, rng)])]
+            asks += [(None, bounding_box(scene.real, rng, slack)) for slack in (0.02, 0.08)]
+            return [
+                (None if p is None else [(u * s, v * s) for u, v in p], None if b is None else tuple(v * s for v in b))
+                for p, b in asks
+            ]
         if self.ask_mix != "all":
-            raise ValueError('ask_mix is "all" or "app"')
+            raise ValueError('ask_mix is "all", "app" or "hard"')
         fives = [[pick_point(scene.real, rng) for _ in range(5)] for _ in range(2)]
         taps = [[pick_point(scene.real, rng)] for _ in range(2)]
         if self.middle_clicks:
