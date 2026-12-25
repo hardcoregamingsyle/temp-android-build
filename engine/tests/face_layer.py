@@ -1,7 +1,7 @@
 """Does noise on the face make AIs read somebody else's face?
 
     python face_layer.py out=<folder> name=<run name> photos=1,2,3 practise=sphere36,mobile3l,facenet_vgg
-                         [steps=300 limit=10 plain=5 tint=8 fine=1 looks=1 goal=-1 quiet=0 seed=0 threads=4] [on=<folder with photoN_protected.png>]
+                         [steps=300 limit=10 plain=5 tint=8 fine=1 looks=1 goal=-1 quiet=0 grain=8 seed=0 threads=4] [on=<folder with photoN_protected.png>]
 
 For every photo: practises the face layer (cloak/face_pass.py) on the named recognisers, then
 asks EVERY recogniser (cloak/real/faces.py), after each of the battery's 33 travels, how alike
@@ -45,7 +45,7 @@ from cloak.real import faces  # noqa: E402
 from cloak.removers import AIMED_CROPS, crop_to  # noqa: E402
 from cloak.visibility import seen_map  # noqa: E402
 
-NUMBERS = dict(steps=300, limit=10.0, plain=5.0, tint=8.0, fine=1.0, looks=1, goal=-1.0, quiet=0.0, seed=0)
+NUMBERS = dict(steps=300, limit=10.0, plain=5.0, tint=8.0, fine=1.0, looks=1, goal=-1.0, quiet=0.0, grain=8.0, seed=0)
 
 
 def edited(picture, travel, you):
@@ -144,6 +144,10 @@ def main():
                 print(f"  photo {photo} step {step}/{steps}: likeness {[round(v, 2) for v in likeness]}, {time.time() - start:.0f}s", flush=True)
 
         protected = face_pass.practise(img, base, row, team, progress=progress, **settings) if team else base
+        drawn = face_pass.redrawn(base, protected, row)
+        if drawn > face_pass.REDRAWN:
+            print(f"photo {photo}: THROWN AWAY, the layer redrew the face (broad changes of up to {drawn:.1f} steps, {face_pass.REDRAWN:g} allowed)", flush=True)
+            continue
         folder = out / f"{extra['name']}_photo{photo}"
         folder.mkdir(parents=True, exist_ok=True)
         Image.fromarray(protected).save(folder / f"photo{photo}_protected.png")
@@ -161,11 +165,11 @@ def main():
         seen = seen_map(img, protected)[spot]
         visible = {"half of the face": float(np.median(seen)), "one in twenty": float(np.percentile(seen, 95))}
         missed = {r[0] for r in judged} - {r[0] for r in judged if r[3] == "found"}
-        notes = {"photo": photo, "practised": names, "settings": settings, "face width": float(row[2]), "photo size": list(img.shape[:2]), "psnr on the face": db,
+        notes = {"photo": photo, "practised": names, "settings": settings, "face width": float(row[2]), "photo size": list(img.shape[:2]), "psnr on the face": db, "broad change left (steps of 255)": drawn,
                  "average change on the face": average, "how visible (1 = just noticeable)": visible, "strangers": strangers, "bars": panel.same, "no face even untouched": lost, "face not found": sorted(missed)}
         (folder / "results.json").write_text(json.dumps(notes, indent=1))
         (folder / "faces.json").write_text(json.dumps(judged))
-        print(f"{folder.name}: face {row[2]:.0f} px wide, {db:.1f} dB on it, average change {average:.2f}, visibility {visible['half of the face']:.2f} (one in twenty pixels above {visible['one in twenty']:.2f}); judged after {len(R.BATTERY) - len(lost)} of {len(R.BATTERY)} travels, "
+        print(f"{folder.name}: face {row[2]:.0f} px wide, {db:.1f} dB on it, average change {average:.2f}, visibility {visible['half of the face']:.2f} (one in twenty pixels above {visible['one in twenty']:.2f}), broad change {drawn:.1f} steps; judged after {len(R.BATTERY) - len(lost)} of {len(R.BATTERY)} travels, "
               f"face not found after {len(missed)}; {time.time() - begin:.0f}s", flush=True)
         print("\n".join(tally(judged, panel.same, names)), flush=True)
 

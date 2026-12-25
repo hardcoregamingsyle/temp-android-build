@@ -16,9 +16,17 @@ visible the layer is, and the layer is squeezed until it is as hard to see as it
 practised recogniser still stays at `goal` or below: the squeeze grows while they do and gives way
 as soon as one of them knows you again.
 
+The layer is grain and nothing else. Left free, the squeeze found a way to hide that is worse than being
+seen: it reshaped the face (a second eyebrow, another nose, other eyes; 25 Dec 2026), which the eye model
+calls quiet, but the photo then shows somebody else. So everything broader than `grain` units (of the 112 a
+face cut-out measures; 8, never above 12) is taken out: it can roughen skin, but not draw or shade a
+feature. `redrawn` measures what is left of such a change; above REDRAWN a picture is thrown away.
+
 Experimental: what was measured is in results/research/round1_screening.md. Not used by the app.
 """
 from __future__ import annotations
+
+import math
 
 import numpy as np
 import torch
@@ -34,6 +42,7 @@ from .visibility import hiding
 AROUND = 1.7  # the part of the picture that is worked on, in face cut-outs
 WORK = 3.5  # a bigger face is worked on at this many pixels per unit of the 112 a face cut-out measures, and the layer enlarged
 PHONE = 77.0 / 1024.0  # pixels per degree of view, per pixel of the photo's longer side: the photo filling a phone's screen
+REDRAWN = 3.0  # steps of 255: more broad change than this in a face means that it was redrawn, not covered with grain
 EDGE = 10.0  # the layer fades out over this many units (of the 112 a face cut-out measures) at the rim of the cut-out
 
 
@@ -62,6 +71,15 @@ def _share(points, shape):
     return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
 
 
+def _blur(v, sigma):
+    reach = max(1, math.ceil(3.0 * sigma))
+    t = torch.arange(-reach, reach + 1, dtype=v.dtype)
+    k = torch.exp(-0.5 * (t / sigma) ** 2)
+    k = (k / k.sum()).view(1, 1, 1, -1)
+    v = F.pad(v, (reach,) * 4, mode="replicate")
+    return F.conv2d(F.conv2d(v, k), k.transpose(2, 3))
+
+
 def _look(x, row, rng):
     """The face as the next tool may get it: uploaded, blurred, filtered, mirrored; and found a little off."""
     p = torch.from_numpy(rng.random(T.P_LEN).astype(np.float32))
@@ -88,7 +106,7 @@ def _way(reader, rng):
 
 
 def practise(original, picture, row, readers, steps=300, limit=10.0, plain=5.0, tint=8.0, fine=1.0, looks=1, lr=0.12, seed=0,
-             goal=-1.0, quiet=0.0, progress=None):
+             goal=-1.0, quiet=0.0, grain=8.0, progress=None):
     """`picture` with the face layer added (uint8, same size).
 
     original  the untouched photo: whose face it really is
@@ -99,7 +117,10 @@ def practise(original, picture, row, readers, steps=300, limit=10.0, plain=5.0, 
     fine      how fine the layer's grid is: 1 = as fine as a 112 pixel cut-out of the face
     goal      stop pushing a recogniser's likeness to the real code below this
     quiet     above 0: be as hard to see as possible while the goal is met (1 = the usual pace of the squeeze)
+    grain     nothing broader than this many units (of the 112 a face cut-out measures) is changed
     """
+    if not 3.0 <= grain <= 12.0:
+        raise ValueError("grain must be 3 to 12: a broader layer redraws the face instead of covering it")
     if original.shape != picture.shape:
         raise ValueError("the photo and the picture must have the same size")
     top, bottom, left, right = _square(points_of(row), original.shape[:2])
@@ -133,6 +154,8 @@ def practise(original, picture, row, readers, steps=300, limit=10.0, plain=5.0, 
     def layer():
         y, cb, cr = torch.tanh(F.interpolate(raw, size=(h, w), mode="bicubic", align_corners=False)).split(1, 1)
         y, cb, cr = y * light, cb * colour, cr * colour
+        # half of a wave as long as `grain` goes, nearly all of a longer one; then the limits are laid on again
+        y, cb, cr = (torch.maximum(torch.minimum(v - _blur(v, 0.1875 * grain * per), most), -most) for v, most in ((y, light), (cb, colour), (cr, colour)))
         return torch.cat([y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb], 1)
 
     eye, squeeze = None, 0.03
@@ -179,6 +202,15 @@ def change(original, protected, row):
     off = protected.astype(np.float64) - original
     whole = 3.0 * share.sum()
     return float(10 * np.log10(255.0**2 / max(float((off**2 * share).sum() / whole), 1e-9))), float((np.abs(off) * share).sum() / whole)
+
+
+def redrawn(original, protected, row):
+    """How far the layer shades or draws, not just roughens: the largest change of brightness (steps of 255) in the
+    face cut-out that is left when everything finer than an eyebrow is smoothed away."""
+    share = _share(points_of(row), original.shape[:2])
+    per = 1.0 / float(np.sqrt(np.linalg.det(fit(points_of(row))[:, :2])))
+    off = (protected.astype(np.float32) - original.astype(np.float32)) @ np.array([0.299, 0.587, 0.114], np.float32)
+    return float((_blur(torch.from_numpy(off)[None, None], 3.0 * per)[0, 0].abs().numpy() * share).max())
 
 
 def side_by_side(original, protected, row, height=520):
