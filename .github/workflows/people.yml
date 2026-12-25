@@ -14,6 +14,9 @@ on:
       crowd:
         description: 'also compare the finders of other builds with their makers'' own programs (1 or 0)'
         default: '1'
+      others:
+        description: 'also compare BiRefNet, MODNet and Baidu''s people finder as practice partners with the usual runner (1 or 0)'
+        default: '0'
 
 permissions:
   contents: read
@@ -63,6 +66,25 @@ jobs:
           PYTHONWARNINGS: ignore
           OMP_NUM_THREADS: "4"
 
+  others:
+    needs: files
+    if: inputs.others == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - run: python3 -I ci/get_others.py models
+      - run: cd engine && nice -n 10 python -u tests/partners_check.py photo=2 threads=4
+        env:
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+
   rebuilt:
     needs: files
     if: inputs.rebuilt == '1'
@@ -93,6 +115,7 @@ jobs:
 
   carry:
     needs: files
+    if: inputs.plan != '[]'
     name: carry ${{ matrix.job.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240

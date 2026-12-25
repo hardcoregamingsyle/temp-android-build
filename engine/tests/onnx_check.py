@@ -113,6 +113,7 @@ def cases():
     yield one("AveragePool", {"kernel_shape": [3, 3], "strides": [1, 1], "pads": [1, 1, 1, 1], "count_include_pad": 1})
     yield one("GlobalAveragePool")
     yield one("GlobalMaxPool")
+    yield one("InstanceNormalization", {"epsilon": 1e-3}, more={"s": f(8), "b": f(8)})
     yield one("BatchNormalization", {"epsilon": 1e-3}, more={"s": f(8), "b": f(8), "m": f(8), "v": np.abs(f(8)) + 0.1})
     for version, more in ((13, {"r": np.zeros(0, np.float32), "s": np.array([1, 1, 2, 2], np.float32)}), (10, {"s": np.array([1, 1, 2, 2], np.float32)}),
                           (13, {"r": np.zeros(0, np.float32), "n": np.zeros(0, np.float32), "z": i(1, 8, 26, 51)}), (13, {"r": np.zeros(0, np.float32), "s": np.array([1, 1, 0.6, 1.7], np.float32)})):

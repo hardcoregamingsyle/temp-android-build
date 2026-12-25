@@ -109,6 +109,9 @@ jobs:
       - name: Put them in place
         if: inputs.hard_run != ''
         run: bash ci/hard.sh
+      - name: BiRefNet, when the layer is practised on it
+        if: contains(matrix.version.layer, 'birefnet')
+        run: python3 -I ci/get_others.py models
       - name: Finder layer and judging
         run: bash ci/judge.sh
         env:

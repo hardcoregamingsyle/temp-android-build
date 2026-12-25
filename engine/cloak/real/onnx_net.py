@@ -346,6 +346,9 @@ class Onnx(nn.Module):
         shape = [1, -1] + [1] * (x.ndim - 2)
         return (x - middle.view(shape)) / (spread.view(shape) + step.how.get("epsilon", 1e-5)).sqrt() * scale.view(shape) + shift.view(shape)
 
+    def do_InstanceNormalization(self, step, a):
+        return F.instance_norm(a[0], weight=a[1], bias=a[2], eps=step.how.get("epsilon", 1e-5))
+
     def do_Resize(self, step, a):
         x = a[0]
         if len(a) > 3 and a[3] is not None and a[3].numel():
