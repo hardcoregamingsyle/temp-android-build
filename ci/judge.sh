@@ -19,13 +19,13 @@ if [ "$LAYER" = none ]; then
 else
   at "finder layer: $LAYER"
   # shellcheck disable=SC2086
-  python -u tests/finder_layer.py "$PHOTO" "$RUN/photo${PHOTO}_protected.png" \
+  nice -n 10 python -u tests/finder_layer.py "$PHOTO" "$RUN/photo${PHOTO}_protected.png" \
     "base=$OUT/$NAME/photo${PHOTO}_protected.png" threads=4 judge=1 $LAYER
 fi
 at "main-subject AIs and Google's phone models"
-python -u tests/finders_exam.py "$RUN" threads=4
+nice -n 10 python -u tests/finders_exam.py "$RUN" threads=4
 at "all cut-out questions"
-python -u tests/rejudge.py "$RUN" threads=4
+nice -n 10 python -u tests/rejudge.py "$RUN" threads=4
 at "result"
 python tests/tally_runs.py "$OUT" "${NAME}_$TURN"
 python tests/tally_runs.py "$OUT" "${NAME}_$TURN" bar=0.4 | tail -n 1

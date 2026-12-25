@@ -4,6 +4,11 @@ Cut-out AIs (you point, they cut). Both are bigger relatives of the ones practis
     SamVitB        Meta's original Segment Anything in its ViT-B size (Apache-2.0, 375 MB);
                    MobileSAM and EfficientSAM are small models taught by this family
     Sam2BasePlus   SAM 2.1 in its base-plus size (Apache-2.0, 324 MB)
+The far panel: nothing is ever practised on these, so they stay a fair test when the two above
+are practised on:
+    SamVitL        the original Segment Anything in its ViT-L size (Apache-2.0, 1.25 GB)
+    Sam2Large      SAM 2.1 in its large size (Apache-2.0, 898 MB)
+    RepVitSam      a cut-out AI built from convolutions only, github.com/THU-MIG/RepViT (Apache-2.0)
 
 "What is the main thing here" AIs, the kind behind a remove-background or sticker
 button. They come as ready-to-run files (ONNX) from the popular rembg tool's own
@@ -34,6 +39,7 @@ class SamVitB(MobileSam):
 
     name = "sam_vit_b"
     file = WEIGHTS / "sam" / "sam_vit_b_01ec64.pth"
+    size = "vit_b"
 
     @classmethod
     def available(cls):
@@ -42,9 +48,9 @@ class SamVitB(MobileSam):
     def __init__(self, finder=None):
         RealSam.__init__(self, finder)
         use_code("MobileSAM")
-        from mobile_sam import build_sam_vit_b
+        from mobile_sam import sam_model_registry
 
-        self.net = build_sam_vit_b(checkpoint=None)
+        self.net = sam_model_registry[self.size](checkpoint=None)
         self.net.load_state_dict(load_state(self.file), strict=True)
         self.freeze()
 
@@ -63,6 +69,47 @@ class Sam2BasePlus(Sam2Tiny):
     @classmethod
     def available(cls):
         return cls.file.is_file()
+
+
+class SamVitL(SamVitB):
+    name = "sam_vit_l"
+    file = WEIGHTS / "far" / "sam_vit_l_0b3195.pth"
+    size = "vit_l"
+
+
+class Sam2Large(Sam2BasePlus):
+    name = "sam2_large"
+    config = "configs/sam2.1/sam2.1_hiera_l.yaml"
+    file = WEIGHTS / "far" / "sam2.1_hiera_large.pt"
+
+
+class RepVitSam(MobileSam):
+    """Reads photos and answers clicks exactly as MobileSAM does; its image reader has no attention at all."""
+
+    name = "repvit_sam"
+    file = WEIGHTS / "far" / "repvit_sam.pt"
+
+    @classmethod
+    def available(cls):
+        return cls.file.is_file()
+
+    def __init__(self, finder=None):
+        RealSam.__init__(self, finder)
+        use_code("RepViT/sam")
+        from repvit_sam.build_sam import build_sam_repvit
+
+        self.net = build_sam_repvit(checkpoint=None)
+        self.net.load_state_dict(load_state(self.file), strict=True)
+        self.freeze()
+
+    def early_layer(self):
+        return None
+
+    def side_branches(self):
+        return []
+
+
+FAR = (SamVitL, Sam2Large, RepVitSam)
 
 
 IMAGENET = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))

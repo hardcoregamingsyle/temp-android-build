@@ -11,6 +11,11 @@ of 255 at most, on eyes, lips, beard and hair (which hide more) by up to `limit`
 limit of its own (`tint`, for each of the two colour channels of a JPEG; red may move 1.4 times
 and blue 1.8 times that far), because eyes are poor at seeing small colour changes.
 
+With quiet=1 those limits are only the outer walls. A model of the eye (cloak/eye.py) says how
+visible the layer is, and the layer is squeezed until it is as hard to see as it can be while every
+practised recogniser still stays at `goal` or below: the squeeze grows while they do and gives way
+as soon as one of them knows you again.
+
 Experimental: what was measured is in results/research/round1_screening.md. Not used by the app.
 """
 from __future__ import annotations
@@ -21,10 +26,14 @@ import torch.nn.functional as F
 from PIL import Image
 
 from . import transforms as T
+from .eye import Eye
 from .perturbation import busy_map
 from .real.faces import fit, mirrored, moved, points_of
+from .visibility import hiding
 
 AROUND = 1.7  # the part of the picture that is worked on, in face cut-outs
+WORK = 3.5  # a bigger face is worked on at this many pixels per unit of the 112 a face cut-out measures, and the layer enlarged
+PHONE = 77.0 / 1024.0  # pixels per degree of view, per pixel of the photo's longer side: the photo filling a phone's screen
 EDGE = 10.0  # the layer fades out over this many units (of the 112 a face cut-out measures) at the rim of the cut-out
 
 
@@ -79,7 +88,7 @@ def _way(reader, rng):
 
 
 def practise(original, picture, row, readers, steps=300, limit=10.0, plain=5.0, tint=8.0, fine=1.0, looks=1, lr=0.12, seed=0,
-             goal=-1.0, progress=None):
+             goal=-1.0, quiet=0.0, progress=None):
     """`picture` with the face layer added (uint8, same size).
 
     original  the untouched photo: whose face it really is
@@ -89,15 +98,24 @@ def practise(original, picture, row, readers, steps=300, limit=10.0, plain=5.0, 
     limit, plain, tint   how far brightness may move where the face is busy / smooth, and colour (steps of 255)
     fine      how fine the layer's grid is: 1 = as fine as a 112 pixel cut-out of the face
     goal      stop pushing a recogniser's likeness to the real code below this
+    quiet     above 0: be as hard to see as possible while the goal is met (1 = the usual pace of the squeeze)
     """
     if original.shape != picture.shape:
         raise ValueError("the photo and the picture must have the same size")
     top, bottom, left, right = _square(points_of(row), original.shape[:2])
     clean, base = _tensor(original[top:bottom, left:right]), _tensor(picture[top:bottom, left:right])
-    here = moved(row, -left, -top)
+    here, full = moved(row, -left, -top), clean.shape[-2:]
+    per = 1.0 / float(np.sqrt(np.linalg.det(fit(points_of(here))[:, :2])))  # picture pixels per unit of the 112 pixel cut-out
+    if per > WORK:  # recognisers see nothing finer, so a big face is worked on at a smaller size
+        size = tuple(round(v * WORK / per) for v in full)
+        clean, base = (F.interpolate(t, size=size, mode="bicubic", align_corners=False, antialias=True).clamp(0, 1) for t in (clean, base))
+        here = np.array(here, np.float64)
+        here[[0, 2, 4, 6, 8, 10, 12]] *= size[1] / full[1]
+        here[[1, 3, 5, 7, 9, 11, 13]] *= size[0] / full[0]
     h, w = clean.shape[-2:]
     share = torch.from_numpy(_share(points_of(here), (h, w)))[None, None]
-    per = 1.0 / float(np.sqrt(np.linalg.det(fit(points_of(here))[:, :2])))  # picture pixels per unit of the 112 pixel cut-out
+    shrunk = h / full[0]
+    per = 1.0 / float(np.sqrt(np.linalg.det(fit(points_of(here))[:, :2])))
     with torch.no_grad():  # what is busy is judged at the same size for every face, however big it is in the picture
         small = F.interpolate(clean, size=(max(24, round(h / per)), max(24, round(w / per))), mode="bilinear", align_corners=False, antialias=True)
         busy = F.interpolate(busy_map(small), size=(h, w), mode="bilinear", align_corners=False)
@@ -117,6 +135,11 @@ def practise(original, picture, row, readers, steps=300, limit=10.0, plain=5.0, 
         y, cb, cr = y * light, cb * colour, cr * colour
         return torch.cat([y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb], 1)
 
+    eye, squeeze = None, 0.03
+    if quiet > 0:
+        phone = PHONE * max(original.shape[:2]) * shrunk  # as large as on a phone's screen, and zoomed in twice
+        hide = hiding(np.rint(clean[0].permute(1, 2, 0).numpy() * 255).astype(np.uint8))
+        eye = Eye(clean, share, torch.from_numpy(np.asarray(hide, np.float32))[None, None], views=(phone, phone / 2.0))
     likeness = None
     for step in range(1, steps + 1):
         opt.zero_grad()
@@ -130,13 +153,21 @@ def practise(original, picture, row, readers, steps=300, limit=10.0, plain=5.0, 
             total = total + (0.5 * pushed.mean() + 0.5 * pushed.max()) / looks
             now_like = [float(v) for v in each]
             likeness = now_like if likeness is None else [0.9 * a + 0.1 * b for a, b in zip(likeness, now_like)]
+        if eye is not None:
+            seen = sum((m + m * m) * share for m in eye.seen((clean + layer()).clamp(0, 1))) / len(eye.views)  # 1 = just noticeable
+            total = total + squeeze * seen.sum() / share.sum()
+            met = max(likeness) <= goal + 0.05
+            squeeze = min(30.0, max(1e-3, squeeze * (1.0 + 0.04 * quiet if met else 1.0 / (1.0 + 0.06 * quiet))))
         total.backward()
         opt.step()
         slow.step()
         if progress is not None:
             progress(step, steps, likeness)
     with torch.no_grad():
-        added = layer()[0].permute(1, 2, 0).numpy() * 255.0
+        added = layer()
+        if added.shape[-2:] != full:
+            added = F.interpolate(added, size=full, mode="bicubic", align_corners=False)
+        added = added[0].permute(1, 2, 0).numpy() * 255.0
     out = picture.astype(np.float32)
     out[top:bottom, left:right] += added
     return np.clip(np.rint(out), 0, 255).astype(np.uint8)

@@ -27,6 +27,8 @@ Files written before the biggest piece was read ("reading" below 2) are judged a
 
     python rejudge.py <run folder> [...] [threads=2] [travels=nothing,app upload,...]
 
+panel=far asks the far panel instead (cloak/real/judges.py: three AIs nothing is ever
+practised on) and writes judged_far.json.
 travels= judges only those travels (a quick look; the unprotected photo is always
 judged on all of them, so any subset can be compared).
 
@@ -52,6 +54,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
+from cloak.real.judges import FAR  # noqa: E402
 from cloak.verify import edit, pieces_of, predict, predict_all, verdict  # noqa: E402
 
 TRAVELS = list(R.EDITS) + ["crop 15%", "tight crop", "very tight crop", "third size", "jpeg 30", "repost"]
@@ -106,8 +109,11 @@ def main():
     extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
     if not runs:
         raise SystemExit(__doc__)
-    if set(extra) - {"threads", "travels"}:
+    if set(extra) - {"threads", "travels", "panel"} or extra.get("panel", "far") != "far":
         raise SystemExit(__doc__)
+    far = "panel" in extra
+    if far and not all(cls.available() for cls in FAR):
+        raise SystemExit("the far panel's weights are not all here")
     travels = [t.strip() for t in extra["travels"].split(",")] if "travels" in extra else TRAVELS
     if set(travels) - set(TRAVELS):
         raise SystemExit("travels are: " + ", ".join(TRAVELS))
@@ -115,8 +121,9 @@ def main():
     torch.manual_seed(0)
     t0 = time.time()
     finder = R.Finder()
-    sams = {name: cls(finder=finder) for name, cls in R.MODELS.items()}
-    refs = {}
+    sams = {name: cls(finder=finder) for name, cls in R.MODELS.items() if not far or name in R.REFEREES}
+    judges = {cls.name: cls(finder=finder) for cls in FAR} if far else sams
+    mark, refs = "_far" if far else "", {}
     for run in runs:
         done = json.loads((run / "results.json").read_text())
         photo = int(done.get("photo", 1))
@@ -124,7 +131,7 @@ def main():
             img = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
             refs[photo] = (img, R.consensus(img, [sams[n] for n in R.REFEREES], finder))
         img, ref = refs[photo]
-        kept = run.parent / f"_judged_unprotected_photo{photo}.json"  # one per results folder and photo
+        kept = run.parent / f"_judged{mark}_unprotected_photo{photo}.json"  # one per results folder and photo
         if kept.exists():
             old = json.loads(kept.read_text())
             if not isinstance(old, dict) or old.get("reading", 0) < READING:
@@ -132,13 +139,13 @@ def main():
                 aside = 1 + sum(1 for _ in kept.parent.glob(kept.stem + "_v*.json"))
                 kept.replace(kept.with_name(f"{kept.stem}_v{aside}.json"))
         if not kept.exists():
-            kept.write_text(json.dumps({"reading": READING, "rows": judge(img, ref, sams, finder)}))
+            kept.write_text(json.dumps({"reading": READING, "rows": judge(img, ref, judges, finder)}))
             print(f"unprotected photo {photo} judged, {time.time() - t0:.0f}s", flush=True)
         picture = np.array(Image.open(run / f"photo{photo}_protected.png").convert("RGB"))
         if picture.shape != img.shape:
             raise SystemExit(f"{run}: protected picture {picture.shape} does not fit the photo {img.shape}")
-        rows = judge(picture, ref, sams, finder, travels)
-        (run / "judged.json").write_text(json.dumps({
+        rows = judge(picture, ref, judges, finder, travels)
+        (run / f"judged{mark}.json").write_text(json.dumps({
             "reading": READING, "travels": travels, "photo": photo, "practised": done["practised"], "level": done.get("level"), "psnr": done.get("psnr"),
             "finder practised": bool(done.get("finder practised", False)), "rows": rows,
         }))

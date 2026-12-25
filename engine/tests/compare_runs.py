@@ -6,7 +6,8 @@ Runs are called <recipe>_p<photo>_<layer>. Every line is one recipe with one fin
 all the photos it was judged on (each=1: every photo on a line of its own). A star marks an AI
 the noise never met. Columns: the six cut-out AIs (clicks, taps, boxes after 16 travels), all the
 AIs it met and all it never met, the sticker button, the face-less "main subject" finders it never
-met (33 travels, the hardest reading), and Google's tap-to-cut (never met by any recipe).
+met (33 travels, the hardest reading), Google's tap-to-cut (never met by any recipe), and, if it
+was asked (rejudge.py panel=far), the far panel: three AIs nothing is ever practised on.
 Lower is better protection everywhere. "of" is how many stickers that number stands on.
 """
 from __future__ import annotations
@@ -24,6 +25,7 @@ from finders_exam import tally, tap_tally  # noqa: E402
 from tally_runs import POINTED, pairs  # noqa: E402
 
 AIS = ("mobilesam", "efficientsam", "sam2", "efficientvit", "sam_vit_b", "sam2_base")
+FAR = ("sam_vit_l", "sam2_large", "repvit_sam")
 
 
 def counts(folder, run, bar):
@@ -32,13 +34,18 @@ def counts(folder, run, bar):
     photo, met = done["photo"], done["practised"]
     before, _ = baseline(folder / f"_judged_unprotected_photo{photo}.json")
     count = defaultdict(lambda: [0, 0])
-    for (_, model, mode), b, a in pairs(before, done["rows"]):
-        if b[RATED] < bar:
-            continue
-        names = (model, "met" if model in met else "never met") if mode in POINTED else ("button",) if mode == "button" else ()
-        for name in names:
-            count[name][1] += 1
-            count[name][0] += a[RATED] >= bar
+    asked = [(before, done["rows"], "never met", "button")]
+    if (run / "judged_far.json").exists():
+        old, _ = baseline(folder / f"_judged_far_unprotected_photo{photo}.json")
+        asked.append((old, json.loads((run / "judged_far.json").read_text())["rows"], "far panel", "far button"))
+    for old, rows, group, button in asked:
+        for (_, model, mode), b, a in pairs(old, rows):
+            if b[RATED] < bar:
+                continue
+            names = (model, "met" if model in met else group) if mode in POINTED else (button,) if mode == "button" else ()
+            for name in names:
+                count[name][1] += 1
+                count[name][0] += a[RATED] >= bar
     eyes, kept = run / "finders.json", folder / f"_finders_unprotected_photo{photo}.json"
     if eyes.exists() and kept.exists():
         known = json.loads((run / "results.json").read_text()).get("finders practised", ["u2netp"])
@@ -75,13 +82,15 @@ def main():
         line["met"] = met
         line["db"].append(db)
     columns = [*AIS, "met", "never met", "button", "finders met", "finders never met", "google tap"]
+    if any("far panel" in line["count"] for line in lines.values()):
+        columns += [*FAR, "far panel", "far button"]
     print(f"good stickers still made, in 100 (match {bar:g} or better; * = never met)")
     print(f"{'recipe and layer':22s} {'photos':12s} {'dB':>5s} " + " ".join(f"{c.replace('finders', 'find.')[:12]:>12s}" for c in columns))
     for name, line in lines.items():
         cells = []
         for c in columns:
             a, b = line["count"].get(c, (0, 0))
-            star = "*" if c in AIS and c not in line["met"] else ""
+            star = "*" if c in (*AIS, *FAR) and c not in line["met"] else ""
             cells.append(f"{star}{100 * a / b:.0f} of {b}" if b else "-")
         print(f"{name:22s} {','.join(map(str, sorted(line['photos']))):12s} {sum(line['db']) / len(line['db']):5.1f} " + " ".join(f"{c:>12s}" for c in cells))
 

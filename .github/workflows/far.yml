@@ -1,0 +1,81 @@
+name: far
+
+# Asks three AIs that nothing was ever practised on about pictures an earlier noise run made.
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: 'JSON list: [{"name":"a","photo":2,"run":"<number of the noise run>","which":"judged-*_p2_trio"}]'
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  far_models:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: kept
+        with:
+          path: |
+            models/weights/far
+            models/code/RepViT
+          key: far-${{ hashFiles('ci/get_far.py') }}
+          lookup-only: true
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_far.py models
+
+  far:
+    needs: far_models
+    name: far photo ${{ matrix.job.photo }} ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.plan) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            models/weights/far
+            models/code/RepViT
+          key: far-${{ hashFiles('ci/get_far.py') }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ matrix.job.which }}
+          path: results/real
+          merge-multiple: true
+          run-id: ${{ matrix.job.run }}
+          github-token: ${{ github.token }}
+      - name: Ask the far panel
+        run: |
+          rm -f results/real/_judged_far_* results/real/*/judged_far.json
+          ls results/real
+          cd engine
+          nice -n 10 python -u tests/rejudge.py $(ls -d ../results/real/*_p${PHOTO}_*/) threads=4 panel=far
+          mkdir -p ../out
+          for run in ../results/real/*_p${PHOTO}_*/; do
+            mkdir -p "../out/$(basename "$run")"
+            cp "$run/judged_far.json" "../out/$(basename "$run")/"
+          done
+          cp ../results/real/_judged_far_unprotected_photo${PHOTO}.json ../out/
+        env:
+          PHOTO: ${{ matrix.job.photo }}
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: far-photo${{ matrix.job.photo }}-${{ matrix.job.name }}
+          path: out/
+          retention-days: 5
