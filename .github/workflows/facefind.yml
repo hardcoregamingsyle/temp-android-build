@@ -1,0 +1,77 @@
+name: facefind
+
+# Asks openly licensed face finders (the first step of every face-swap tool) whether they still
+# find the face in pictures an earlier noise run made. Nothing is swapped. Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: 'JSON list: [{"name":"a","run":"<number of the noise run>","which":"practised-t3_p*"}]'
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  finders:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: kept
+        with:
+          path: models_ff
+          key: facefinders-${{ hashFiles('ci/get_face_finders.py') }}
+          lookup-only: true
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_face_finders.py models_ff
+
+  find:
+    needs: finders
+    name: find ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.plan) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - uses: actions/cache/restore@v6
+        with:
+          path: models_ff
+          key: facefinders-${{ hashFiles('ci/get_face_finders.py') }}
+          fail-on-cache-miss: true
+      - run: cp -r models_ff/. models/
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ matrix.job.which }}
+          path: results/real
+          merge-multiple: true
+          run-id: ${{ matrix.job.run }}
+          github-token: ${{ github.token }}
+      - name: Ask the face finders
+        run: |
+          ls results/real
+          mkdir -p out && cd engine
+          runs=()
+          for run in ../results/real/*/; do
+            if ls "$run"photo*_protected.png > /dev/null 2>&1 && [ -f "$run/results.json" ]; then runs+=("$run"); else echo "$run: no picture, left out"; fi
+          done
+          if [ "${#runs[@]}" = 0 ]; then echo "no picture was found to ask about"; exit 1; fi
+          python -u tests/facefind.py "${runs[@]}" threads=4 out=../out
+        env:
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: facefind-${{ matrix.job.name }}
+          path: out/
+          retention-days: 5

@@ -220,7 +220,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
                 uploaded = roll >= MOVED_LOOKS["plain"]
             if uploaded:
                 look = T.upload(look, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
-            if reframe and rng.random() < MOVED_LOOKS["other_shrink"]:
+            if reframe and not getattr(eye, "own_ways", False) and rng.random() < MOVED_LOOKS["other_shrink"]:
                 shrink = _another_shrink(rng, eye.side)
             if getattr(eye, "tapped", False):
                 eye.tap = _tap_on(who, rng)
