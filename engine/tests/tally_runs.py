@@ -70,6 +70,12 @@ def main():
             found = tally(json.loads(kept.read_text()), json.loads(eyes.read_text()))
             print("      main-subject AIs (33 travels), plain | stretched: " + ", ".join(
                 f"{name} {c['plain'][0]}/{c['plain'][1]} | {c['stretched'][0]}/{c['stretched'][1]}" for name, c in found.items()))
+        taps, old = run / "phone_tap.json", folder / f"_phone_tap_unprotected_photo{done['photo']}.json"
+        if taps.exists() and old.exists():
+            from finders_exam import tap_tally
+
+            good, were = tap_tally(json.loads(old.read_text()), json.loads(taps.read_text()))
+            print(f"      *Google's tap-to-cut (33 travels, 5 taps): {good}/{were}")
     print(f"together at {bar:g}: " + ", ".join(f"{name} {a}/{b} ({100 * a / max(1, b):.0f} in 100)" for name, (a, b) in total.items()))
 
 

@@ -1,9 +1,10 @@
 """Do "main subject" AIs that were NEVER practised on still find the person?
 
-    python finders_exam.py <run folder> [<run folder> ...] [threads=2] [finders=isnet,birefnet]
+    python finders_exam.py <run folder> [<run folder> ...] [threads=2] [finders=isnet,g_selfie]
 
-Each run folder holds photoN_protected.png and results.json. Every finder in
-models/weights/finders_onnx (cloak/real/judges.py) looks at the protected picture and at
+Each run folder holds photoN_protected.png and results.json. Every finder whose file is
+there (cloak/real/judges.py: five of a popular background remover, three of Google's for
+phones) looks at the protected picture and at
 the untouched photo after each of the battery's 33 travels, and its outline is compared
 with the true one. Two ways of reading an answer are both kept:
 
@@ -15,6 +16,8 @@ with the true one. Two ways of reading an answer are both kept:
 Writes finders.json into each run folder (and once per photo, next to the run folders,
 the same for the untouched photo), and prints after how many travels each finder still
 gives a good outline (match 0.6 or more), out of those where it did for the untouched photo.
+Google's tap-to-cut model is asked too, with five taps on the person after each travel
+(phone_tap.json: [travel, tap number, match]).
 """
 from __future__ import annotations
 
@@ -32,7 +35,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
-from cloak.real.judges import FINDERS, OnnxFinder, finders_here, practised_answer  # noqa: E402
+from cloak.real.judges import FINDERS, PHONE_FINDERS, OnnxFinder, PhoneFinder, PhoneTap, finders_here, phone_judges_here, practised_answer  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 
 GOOD = 0.6
@@ -74,6 +77,22 @@ def tally(before, after):
     return out
 
 
+def tap_exam(picture, you, cutter):
+    rows = []
+    for travel, remover in R.BATTERY.items():
+        x, real, _, valid = edit(picture, travel, remover, you, None, R.TEST_SIZE, R.DEVICE)
+        if real.any():
+            taps = [clicks[0] for clicks, _ in R.pointing(real)["tap"]]
+            rows += [[travel, i, match(mask & valid, real)] for i, mask in enumerate(cutter.cut(x, taps))]
+    return rows
+
+
+def tap_tally(before, after):
+    was = {(r[0], r[1]): r[2] for r in before}
+    asked = [r for r in after if was.get((r[0], r[1]), 0.0) >= GOOD]
+    return sum(r[2] >= GOOD for r in asked), len(asked)
+
+
 def outline(photo, img, folder):
     """The true outline of the person (what most of the four cut-out AIs agree on), made once per photo."""
     file = folder / f"_person_photo{photo}.png"
@@ -91,17 +110,26 @@ def main():
         raise SystemExit(__doc__)
     threads = int(extra.get("threads", 2))
     torch.set_num_threads(threads)
-    names = extra["finders"].split(",") if "finders" in extra else finders_here()
-    if not names or set(names) - set(FINDERS):
-        raise SystemExit(f"no never-practised finder to judge with; known: {', '.join(FINDERS)}")
+    phone, can_tap = phone_judges_here()
+    names = extra["finders"].split(",") if "finders" in extra else finders_here() + phone
+    if not names or set(names) - set(FINDERS) - set(PHONE_FINDERS):
+        raise SystemExit(f"no never-practised finder to judge with; known: {', '.join([*FINDERS, *PHONE_FINDERS])}")
     practised = R.Finder()
     eyes = {"u2netp (practised)": lambda x: practised_answer(practised, x)}
-    eyes.update({name: OnnxFinder(name, threads).answer for name in names})
+    eyes.update({name: OnnxFinder(name, threads).answer for name in names if name in FINDERS})
+    cutter = None
     start = time.time()
     for run in runs:
         photo = int(json.loads((run / "results.json").read_text()).get("photo", 1))
         img = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
         you = outline(photo, img, run.parent)
+        if cutter is None and (can_tap or set(names) & set(PHONE_FINDERS)):  # Google's: set up on the first untouched photo
+            x, real, *_ = edit(img, "nothing", None, you, None, R.TEST_SIZE, R.DEVICE)
+            for name in [n for n in names if n in PHONE_FINDERS]:
+                google = PhoneFinder(name, x, real)
+                eyes[name] = google.answer
+                print(f"    {name}: its layer {google.layer}{' (turned)' if google.turned else ''} is the person, match {google.found:.2f} on the untouched photo", flush=True)
+            cutter = PhoneTap(x, real, R.inner_point(real)) if can_tap else False
         kept = run.parent / f"_finders_unprotected_photo{photo}.json"
         before = json.loads(kept.read_text()) if kept.exists() else []
         missing = {n: e for n, e in eyes.items() if n not in {r[1] for r in before}}
@@ -116,6 +144,14 @@ def main():
         print(f"{run.name}, photo {photo}: good outlines still made / made from the untouched photo, {len(R.BATTERY)} travels, {time.time() - start:.0f}s", flush=True)
         for name, counts in tally(before, after).items():
             print(f"    {name:20s} plain {counts['plain'][0]:2d} / {counts['plain'][1]:2d}    stretched {counts['stretched'][0]:2d} / {counts['stretched'][1]:2d}", flush=True)
+        if cutter:
+            old = run.parent / f"_phone_tap_unprotected_photo{photo}.json"
+            if not old.exists():
+                old.write_text(json.dumps(tap_exam(img, you, cutter)))
+            taps = tap_exam(picture, you, cutter)
+            (run / "phone_tap.json").write_text(json.dumps(taps))
+            good, were = tap_tally(json.loads(old.read_text()), taps)
+            print(f"    Google's tap-to-cut  good stickers {good} / {were}, {time.time() - start:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

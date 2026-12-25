@@ -10,6 +10,11 @@ button. They come as ready-to-run files (ONNX) from the popular rembg tool's own
 download page and are run the way that tool runs them:
     u2net, u2net_human, silueta, isnet, birefnet
 
+Google's own models for phones (MediaPipe, Apache-2.0), a family of its own; they need
+Google's runtime (pip package mediapipe):
+    g_selfie, g_parts, g_deeplab    where the person is
+    PhoneTap                        you tap, it cuts
+
 A model counts only once its weights file is in models/weights; without it nothing
 changes for the rest of the project.
 """
@@ -103,6 +108,105 @@ class OnnxFinder:
         full = np.zeros(x.shape[-2:], np.float32)
         full[:h, :w] = np.asarray(Image.fromarray(out).resize((w, h), Image.BILINEAR))
         return full
+
+
+PHONE = WEIGHTS / "google"
+PHONE_FINDERS = {"g_selfie": "selfie_segmenter.tflite", "g_parts": "selfie_multiclass_256x256.tflite", "g_deeplab": "deeplab_v3.tflite"}
+PHONE_TAP = PHONE / "interactive_segmentation.task"
+
+
+def phone_judges_here():
+    """(names of Google's finders that can run here, can its tap model run here)"""
+    from importlib.util import find_spec
+
+    if find_spec("mediapipe") is None:
+        return [], False
+    return [name for name, file in PHONE_FINDERS.items() if (PHONE / file).is_file()], PHONE_TAP.is_file()
+
+
+def _for_google(x):
+    from mediapipe.tasks.python.vision.core.image import Image as GoogleImage
+    from mediapipe.tasks.python.vision.core.image import ImageFormat
+
+    h, w = photo_extent(x)
+    photo = np.rint(x[0, :, :h, :w].permute(1, 2, 0).cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8)
+    return GoogleImage(image_format=ImageFormat.SRGB, data=np.ascontiguousarray(photo))
+
+
+def _on_canvas(answer, x):
+    """Google's answer picture as numbers 0..1 on the canvas `x`; the padding reads 0."""
+    h, w = photo_extent(x)
+    answer = np.array(answer, np.float32).squeeze()
+    if answer.max() > 1.0:
+        answer = answer / 255.0
+    if answer.shape != (h, w):
+        answer = np.asarray(Image.fromarray(answer).resize((w, h), Image.BILINEAR))
+    full = np.zeros(x.shape[-2:], np.float32)
+    full[:h, :w] = answer
+    return full
+
+
+def _match(mask, real):
+    return float((mask & real).sum() / max(1, (mask | real).sum()))
+
+
+class PhoneFinder:
+    """One of Google's "where is the person" models. Each gives several layers (background, hair,
+    skin, dog, chair, ...); which one stands for the person is read off the untouched photo."""
+
+    def __init__(self, name, x, real):
+        from mediapipe.tasks.python import vision
+        from mediapipe.tasks.python.core.base_options import BaseOptions
+
+        self.name = name
+        options = vision.ImageSegmenterOptions(base_options=BaseOptions(model_asset_path=str(PHONE / PHONE_FINDERS[name])),
+                                               output_confidence_masks=True, output_category_mask=False)
+        self.net = vision.ImageSegmenter.create_from_options(options)
+        seen = np.zeros(real.shape, bool)
+        h, w = photo_extent(x)
+        seen[:h, :w] = True
+        scores = {(i, turned): _match(((1.0 - layer if turned else layer) > 0.5) & seen, real)
+                  for i, layer in enumerate(self._layers(x)) for turned in (False, True)}
+        self.layer, self.turned = max(scores, key=scores.get)
+        self.found = scores[self.layer, self.turned]
+
+    def _layers(self, x):
+        return [_on_canvas(m.numpy_view(), x) for m in self.net.segment(_for_google(x)).confidence_masks]
+
+    def answer(self, x):
+        layer = self._layers(x)[self.layer]
+        return 1.0 - layer if self.turned else layer
+
+
+class PhoneTap:
+    """Google's tap-to-cut model for phones."""
+
+    def __init__(self, x, real, tap):
+        from mediapipe.tasks.python import vision
+        from mediapipe.tasks.python.core.base_options import BaseOptions
+
+        self.kit = vision
+        self.net = vision.InteractiveSegmenter.create_from_options(
+            vision.InteractiveSegmenterOptions(base_options=BaseOptions(model_asset_path=str(PHONE_TAP))))
+        self.turned = False
+        plain = self.cut(x, [tap])[0]
+        h, w = photo_extent(x)
+        seen = np.zeros(real.shape, bool)
+        seen[:h, :w] = True
+        self.turned = _match(~plain & seen, real) > _match(plain & seen, real)
+
+    def cut(self, x, taps):
+        """One outline per tap; a tap is (x, y) as fractions of the canvas."""
+        h, w = photo_extent(x)
+        full_h, full_w = x.shape[-2:]
+        self.net.set_image(_for_google(x))
+        out = []
+        for tx, ty in taps:
+            point = self.kit.InteractiveSegmenterStrokePoint(x=float(tx * full_w / w), y=float(ty * full_h / h))
+            stroke = self.kit.InteractiveSegmenterStroke(brush_mode=self.kit.InteractiveSegmenterBrushMode.POSITIVE, points=[point], is_completed=True)
+            mask = _on_canvas(self.net.segment([stroke]).numpy_view(), x) > 0.5
+            out.append(~mask if self.turned else mask)
+        return out
 
 
 @torch.no_grad()

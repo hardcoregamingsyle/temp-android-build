@@ -17,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(sys.argv[1]).resolve()
 HF, REMBG = "https://huggingface.co", "https://github.com/danielgatis/rembg/releases/download/v0.0.0"
+GOOGLE = "https://storage.googleapis.com/mediapipe-models/image_segmenter"
 
 # folder: (repository, commit, the parts that are needed)
 CODE = {
@@ -25,18 +26,19 @@ CODE = {
     "efficientvit": ("mit-han-lab/efficientvit", "de7d7733cc0329f391b33f1f459271562ec27bd5", ("efficientvit/", "LICENSE")),
     "sam2": ("facebookresearch/sam2", "2b90b9f5ceec907a1c18123530e92e794ad901a4", ("sam2/", "LICENSE")),
     "U-2-Net": ("xuebinqin/U-2-Net", "ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29",
-                ("model/", "test_data/test_human_images/", "saved_models/u2netp/u2netp.pth", "LICENSE")),
+                ("model/", "test_data/test_human_images/", "LICENSE")),
 }
 # weights that come inside those repositories: where they are, where they go, checksum
 INSIDE = [
     ("code/EfficientSAM/weights/efficient_sam_vitt.pt", "weights/efficient_sam/efficient_sam_vitt.pt",
      "sha256:dff858b19600a46461cbb7de98f796b23a7a888d9f5e34c0b033f7d6eb9e4e6a"),
-    ("code/U-2-Net/saved_models/u2netp/u2netp.pth", "weights/u2netp/u2netp.pth",
-     "sha256:e7567cde013fb64813973ce6e1ecc25a80c05c3ca7adbc5a54f3c3d90991b854"),
     ("code/MobileSAM/weights/mobile_sam.pt", None, "sha256:6dbb90523a35330fedd7f1d3dfc66f995213d81b29a5ca8108dbcdd4e37d6c2f"),
 ]
 # file: (address, checksum)
 WEIGHTS = {
+    # the link in the makers' own README
+    "u2netp/u2netp.pth": ("https://drive.usercontent.google.com/download?id=1rbSTGKAE-MTxBYHd-51l2hMOQPT_7EPy&export=download&confirm=t",
+                          "sha256:e7567cde013fb64813973ce6e1ecc25a80c05c3ca7adbc5a54f3c3d90991b854"),
     "efficientvit_sam/efficientvit_sam_l0.pt": (f"{HF}/mit-han-lab/efficientvit-sam/resolve/main/efficientvit_sam_l0.pt",
                                                 "sha256:c4f994b01a16d48bcf2fbbb089448cfbf58fae5811edfa8113c953b8b8cc64b8"),
     "sam2/sam2.1_hiera_tiny.pt": (f"{HF}/facebook/sam2.1-hiera-tiny/resolve/main/sam2.1_hiera_tiny.pt",
@@ -51,6 +53,14 @@ WEIGHTS = {
     "finders_onnx/isnet-general-use.onnx": (f"{REMBG}/isnet-general-use.onnx", "md5:fc16ebd8b0c10d971d3513d564d01e29"),
     "finders_onnx/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx": (f"{REMBG}/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",
                                                                      "md5:4fab47adc4ff364be1713e97b7e66334"),
+    # Google's models for phones
+    "google/selfie_segmenter.tflite": (f"{GOOGLE}/selfie_segmenter/float16/1/selfie_segmenter.tflite", "md5:3b2e3e1cfc7d31538caf00ff4e0fba8c"),
+    "google/selfie_multiclass_256x256.tflite": (f"{GOOGLE}/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite",
+                                                "md5:6ca6a40d84bcb910420a1a43a295100a"),
+    "google/deeplab_v3.tflite": (f"{GOOGLE}/deeplab_v3/float32/1/deeplab_v3.tflite", "md5:89cbf585278bae20ce7606c07d7071dd"),
+    "google/interactive_segmentation.task": (
+        "https://storage.googleapis.com/mediapipe-assets/models/interactive_segmentation/interactive_segmentation.task?generation=1782323915989673",
+        "sha256:38431bc66b883404e8397f74c3579404315b9b52b04a46c6346fe906a7309b03"),
 }
 
 
