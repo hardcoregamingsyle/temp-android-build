@@ -55,7 +55,7 @@ final class Prefs {
     }
 
     String level() {
-        return store.getString("level", "clean");
+        return store.getString("level", "strong");
     }
 
     void setLevel(String level) {

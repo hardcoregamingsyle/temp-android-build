@@ -8,9 +8,9 @@ const MAX_SIDE = 12000;
 const REFRESH_MS = 5000;
 const KEY = "cloakToken";
 const LEVELS = {
-  clean: ["Cleanest", "The picture looks the same. Weakest shield."],
-  balanced: ["Balanced", "Light marks on clothes, hair and background."],
-  strong: ["Strongest", "Marks you can see. Strongest shield."]
+  clean: ["Cleanest", "Face and skin untouched. Protects least."],
+  balanced: ["Balanced", "Natural face, marks on hair, clothes and background. Protects much less than Strongest."],
+  strong: ["Strongest", "Protects best. Marks show on face and skin."]
 };
 
 const STYLE = `
@@ -155,8 +155,8 @@ function showLevels(list) {
   const box = $("levels");
   if (box.dataset.shown === can.join(",") && box.firstChild) return;
   const picked = document.querySelector("input[name=level]:checked");
-  let choice = picked ? picked.value : "balanced";
-  if (!can.includes(choice)) choice = can.includes("balanced") ? "balanced" : can[0];
+  let choice = picked ? picked.value : "strong";
+  if (!can.includes(choice)) choice = can[can.length - 1];
   box.textContent = "";
   box.dataset.shown = can.join(",");
   for (const name of can) {

@@ -4,7 +4,8 @@
 
 The real laptop helper runs on this machine with a pretend worker, which hands every
 photo back unchanged (with REAL_WORKER=1: with the real noise tool, cut down to a few steps,
-and one photo). The virtual phone reaches this machine at 10.0.2.2. Every step is
+and one photo). With BEFORE=<file>, the version people have now, it also checks that this app installs
+on top of that one and stays connected. The virtual phone reaches this machine at 10.0.2.2. Every step is
 checked and the screens are saved as pictures. Exit code 0 = every check passed.
 """
 import json
@@ -27,6 +28,7 @@ PKG = "local.cloak"
 PORT = 8443
 FAKE_SECONDS = 25  # how long the pretend worker takes for a photo
 REAL = os.environ.get("REAL_WORKER") == "1"
+BEFORE = os.environ.get("BEFORE", "")
 SAMPLE = ROOT / "models" / "code" / "U-2-Net" / "test_data" / "test_human_images" / "photo-1552374196-c4e7ffc6e126.jpeg"
 checks = []
 shots = 0
@@ -348,6 +350,7 @@ def run():
     check("strengths the laptop cannot do are grey", not levels["clean"].enabled and not levels["balanced"].enabled and levels["strong"].enabled)
     check("the strength it can do is picked", levels["strong"].checked and not levels["clean"].checked)
     check("and the app says why", look("cannot do the grey ones", nodes=now))
+    check("it says what it cannot promise", look("does not stop deepfakes", nodes=now))
 
     # ---- first photo, app open
     put_on_phone("photo_a.jpg", api)
@@ -436,11 +439,59 @@ def run():
     wait("^Change laptop$").tap()
     check("the phone can let go of the laptop", wait("^Connect to your laptop$"))
     shot("let_go")
-    log = adb("logcat", "-d", "-b", "crash,main", check=False, timeout=120)
-    (OUT / "phone_log.txt").write_text(log[-400000:], encoding="utf-8")
-    crashes = [line for line in log.splitlines() if "FATAL EXCEPTION" in line or f"Process: {PKG}" in line]
-    check("the app never crashed", not any(PKG in line for line in crashes), crashes[:2])
+    never_crashed("the app never crashed", "phone_log.txt")
+    if BEFORE:
+        update(helper, api)
+        never_crashed("nor did it crash after the update", "phone_log_update.txt")
     helper.say("quit")
+
+
+def never_crashed(name, file):
+    """Reads the phone's log since the last time this was asked."""
+    log = adb("logcat", "-d", "-b", "crash,main", check=False, timeout=120)
+    (OUT / file).write_text(log[-400000:], encoding="utf-8")
+    crashes = [line for line in log.splitlines() if "FATAL EXCEPTION" in line or f"Process: {PKG}" in line]
+    check(name, not any(PKG in line for line in crashes), crashes[:2])
+    adb("logcat", "-c", "-b", "crash,main", check=False)
+
+
+def version():
+    found = re.search(r"versionName=(\S+)", sh(f"dumpsys package {PKG}", check=False))
+    return found[1] if found else "none"
+
+
+def update(helper, api):
+    """The version people have now, connected to the laptop; then this app on top of it."""
+    adb("uninstall", PKG, check=False)
+    check("the earlier version installs", "Success" in adb("install", str(ROOT / BEFORE), timeout=300))
+    old, codes = version(), helper.count("Pairing code:")
+    helper.say("code")
+    end = time.time() + 30
+    while helper.count("Pairing code:") == codes and time.time() < end:
+        time.sleep(0.5)
+    open_app()
+    wait("^Connect to your laptop$")
+    fill("address", f"10.0.2.2:{PORT}")
+    fill("code", helper.last(r"Pairing code: (\d{6})"))
+    wait(id="connect", scroll=True).tap()
+    wait("same four groups", seconds=60)
+    wait("^yes$").tap()
+    wait(id="pick", seconds=60)
+    check("this app installs on top of it", "Success" in adb("install", "-r", str(APK), timeout=300))
+    check("and it is a newer version", version() not in (old, "none"), f"{old} -> {version()}")
+    open_app()
+    check("it is still connected after the update", wait(id="pick", seconds=60))
+    time.sleep(2)
+    shot("after_update")
+    had = gallery()
+    put_on_phone("photo_a.jpg", api)
+    choose_photo("photo_a.jpg", api)
+    end = time.time() + 120
+    while len(gallery()) == len(had) and time.time() < end:
+        time.sleep(2)
+        if look("^allow$"):  # it asks about messages once more after a fresh install
+            look("^allow$").tap()
+    check("and a photo still comes back protected", len(gallery()) == len(had) + 1, gallery())
 
 
 def main():

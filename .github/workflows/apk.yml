@@ -82,7 +82,11 @@ jobs:
       - name: Which app file is tested
         run: |
           # A file signed on the laptop is the one people install: test exactly that one.
-          if [ -f signed/cloak.apk ]; then cp signed/cloak.apk apk/cloak.apk; echo "the signed file"; else echo "the file built just now"; fi
+          if [ -f signed/cloak.apk ]; then
+            cp signed/cloak.apk apk/cloak.apk; echo "the signed file"
+            # the version people have now: does this one install on top of it?
+            if [ -f signed/before.apk ]; then echo "BEFORE=signed/before.apk" >> "$GITHUB_ENV"; fi
+          else echo "the file built just now"; fi
           BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
           "$BT/apksigner" verify --verbose --print-certs apk/cloak.apk
           sha256sum apk/cloak.apk
