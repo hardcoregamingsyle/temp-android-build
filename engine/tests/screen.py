@@ -34,7 +34,7 @@ from cloak.transforms import EDITS as T_EDITS  # noqa: E402
 
 PRACTISED, LEVEL, STEPS, OUT = sys.argv[2], sys.argv[3], int(sys.argv[4]), Path(sys.argv[5])
 EXTRA_ARGS = dict(a.split("=", 1) for a in sys.argv[6:])
-KNOWN = {"views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "facegrain", "ghost", "counter", "finders", "rotate"}
+KNOWN = {"views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "facegrain", "ghost", "counter", "finders", "rotate", "samples"}
 if set(EXTRA_ARGS) - KNOWN:
     raise SystemExit(f"unknown settings: {sorted(set(EXTRA_ARGS) - KNOWN)}")
 TEAM = [n for n in PRACTISED.split(",") if n]  # may hold toughened AIs ("mobilesam_h", see cloak/real/hard.py)
@@ -65,6 +65,9 @@ GHOST = float(EXTRA_ARGS.get("ghost", 0.0))  # ghost networks: the practice AIs'
 COUNTER = float(EXTRA_ARGS.get("counter", 0.0))  # each look first pushed back toward you by up to this share of the allowance, the way the AI asked before wanted it
 if not 0.0 <= GHOST < 1.0 or not 0.0 <= COUNTER < 1.0:
     raise SystemExit("ghost= and counter= are shares, 0 up to 1")
+SAMPLES = int(EXTRA_ARGS.get("samples", 1))  # practice looks averaged in every step (each takes as long as a step with one)
+if SAMPLES < 1:
+    raise SystemExit("samples= is a whole number from 1 on")
 SEED = int(EXTRA_ARGS.get("seed", 900))
 if EXTRA_ARGS.get("clicks", "random") not in ("random", "app"):
     raise SystemExit("clicks must be random or app")
@@ -230,7 +233,7 @@ for student in students:
         print(f"    {student.name}: early-layer decay {'%.2f' % DECAY if wired[0] else 'off'}, {wired[1]} side branches at {SKIP:.2f}", flush=True)
 start = time.time()
 cfg = Config(
-    canvas=1024, strength=LEVEL, steps=STEPS, samples=1, max_chain=1, mix="clip", fine_colour=True,
+    canvas=1024, strength=LEVEL, steps=STEPS, samples=SAMPLES, max_chain=1, mix="clip", fine_colour=True,
     objective="hide", warmup=0.1, plain_share=0.15, travel=1.0, decoy="natural", edits=PRACTICE_EDITS, alone=ALONE, high_pass=HIGHPASS, face_grain=FACEGRAIN,
     views=VIEWS, view_share=VIEW_SHARE, finest=FINEST, chroma=CHROMA, focus=FOCUS, smooth_sigma=SMOOTH, busy_power=BUSY, band_gain=BAND, lr=LR, blotch=BLOTCH, lone_edges=EDGES, cap=CAP, soften=SOFTEN, dark=DARK, band_texture=BANDTEX, soften_yardstick=YARDSTICK, soften_person=PERSON, eye=EYE, eye_wall=WALL, blue=BLUE, lr_end=SETTLE, shift=SHIFT, shift_lone=LONE, skin=SKIN, skin_shift=SKINSHIFT, texture=TEXTURE, organic=ORGANIC, base=BASE, shade=SHADE, skin_texture=SKINTEXTURE, cloud=CLOUD, seam=SEAM, face=FACE, body=BODY, zones=ZONES, hair=HAIR, hair_light=HAIRLIGHT, hair_lift=HAIRLIFT, hair_chroma=HAIRCHROMA, jitter=GHOST, counter=COUNTER,
 )
@@ -322,7 +325,7 @@ show(f"PROTECTED, level {LEVEL}: PSNR {psnr:.1f} dB, SSIM {ssim:.3f}, average ch
     "practised": PRACTISED, "team": TEAM, "level": LEVEL, "steps": STEPS, "psnr": psnr, "ssim": ssim, "change": change,
     "views": None if RANDOM else VIEWS, "view_share": None if RANDOM else VIEW_SHARE, "picture": None if RANDOM else PICTURE,
     "finest": FINEST, "pna": None if RANDOM else PNA, "chroma": CHROMA, "focus": FOCUS, "random": RANDOM, "match": MATCH,
-    "decay": None if RANDOM else DECAY, "skip": None if RANDOM else SKIP, "smooth": None if RANDOM else SMOOTH, "ghost": None if RANDOM else GHOST, "counter": None if RANDOM else COUNTER, "seed": SEED,
+    "decay": None if RANDOM else DECAY, "skip": None if RANDOM else SKIP, "smooth": None if RANDOM else SMOOTH, "ghost": None if RANDOM else GHOST, "counter": None if RANDOM else COUNTER, "samples": SAMPLES, "seed": SEED,
     "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "facegrain": FACEGRAIN, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM, "finders take turns": ROTATE and not RANDOM, "finders practised": [] if RANDOM or not FINDER else hard.plain_names(FINDERS) if FINDERS else ["u2netp"],
     "shift_size": cloaker.shift_size(), "before": before, "after": after, "pointed": seen, "pointed at the face": face_seen,
 }))
