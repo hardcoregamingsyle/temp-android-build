@@ -23,10 +23,12 @@ else
     "base=$OUT/$NAME/photo${PHOTO}_protected.png" threads=4 judge=1 $LAYER
 fi
 at "main-subject AIs and Google's phone models"
-nice -n 10 python -u tests/finders_exam.py "$RUN" threads=4
+broken=0  # a finder that breaks down makes the job red at the end, but the rest is still asked
+nice -n 10 python -u tests/finders_exam.py "$RUN" threads=4 || broken=$?
 at "all cut-out questions"
 nice -n 10 python -u tests/rejudge.py "$RUN" threads=4
 at "result"
 python tests/tally_runs.py "$OUT" "${NAME}_$TURN"
 python tests/tally_runs.py "$OUT" "${NAME}_$TURN" bar=0.4 | tail -n 1
 at "over"
+exit "$broken"

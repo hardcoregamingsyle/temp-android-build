@@ -14,6 +14,8 @@ run = R.PROJECT / "results" / "real" / f"untouched_photo{photo}"
 Image.fromarray(R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])).save(run / f"photo{photo}_protected.png")
 (run / "results.json").write_text(json.dumps({"photo": photo, "practised": [], "finders practised": []}))
 PY
-nice -n 10 python -u tests/finders_exam.py "../results/real/untouched_photo$PHOTO" threads=4
+broken=0  # a finder that breaks down makes the job red at the end, but the rest is still asked
+nice -n 10 python -u tests/finders_exam.py "../results/real/untouched_photo$PHOTO" threads=4 || broken=$?
 nice -n 10 python -u tests/rejudge.py "../results/real/untouched_photo$PHOTO" threads=4
 python tests/tally_runs.py ../results/real "untouched_photo$PHOTO"
+exit "$broken"

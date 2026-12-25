@@ -17,12 +17,14 @@ the same for the untouched photo), and prints after how many travels each finder
 gives a good outline (match 0.6 or more), out of those where it did for the untouched photo.
 Google's tap-to-cut model is asked too, with five taps on the person after each travel
 (phone_tap.json: [travel, tap number, match]).
+A finder that breaks down is named at the end and the program ends red; the others are still asked.
 """
 from __future__ import annotations
 
 import json
 import sys
 import time
+import traceback
 from contextlib import closing
 from pathlib import Path
 
@@ -152,7 +154,7 @@ def main():
     if not names or set(names) - set(known_finders()) - set(PHONE_FINDERS):
         raise SystemExit(f"no finder to judge with; known: {', '.join([*known_finders(), *PHONE_FINDERS])}")
     names = ["u2netp", *(n for n in names if n not in PHONE_FINDERS), *(n for n in names if n in PHONE_FINDERS)]
-    start = time.time()
+    start, trouble = time.time(), []
     for run in runs:
         notes = json.loads((run / "results.json").read_text())
         photo = int(notes.get("photo", 1))
@@ -167,12 +169,17 @@ def main():
         before = bare(json.loads(kept.read_text())) if kept.exists() else []
         known, after = {r[1] for r in before}, []
         for name in names:
-            with closing(judge(name, x, real, threads)) as eye:
-                if name not in known:
-                    before += exam(untouched, name, eye.answer)
-                    kept.write_text(json.dumps(before))
-                after += exam(protected, name, eye.answer)
-                about = f": its layer {eye.layer}{' (turned)' if eye.turned else ''} is the person, match {eye.found:.2f} on the untouched photo" if name in PHONE_FINDERS else " asked"
+            try:
+                with closing(judge(name, x, real, threads)) as eye:
+                    if name not in known:
+                        before += exam(untouched, name, eye.answer)
+                        kept.write_text(json.dumps(before))
+                    after += exam(protected, name, eye.answer)
+                    about = f": its layer {eye.layer}{' (turned)' if eye.turned else ''} is the person, match {eye.found:.2f} on the untouched photo" if name in PHONE_FINDERS else " asked"
+            except Exception:  # noqa: BLE001  hours of practice hang on the other answers
+                trouble.append(name)
+                about = " DOES NOT ANSWER"
+                traceback.print_exc(limit=5, file=sys.stdout)
             print(f"    {name}{about}, {time.time() - start:.0f}s{held()}", flush=True)
         (run / "finders.json").write_text(json.dumps(after))
         print(f"{run.name}, photo {photo}: good outlines still made / made from the untouched photo, {len(R.BATTERY)} travels, {time.time() - start:.0f}s", flush=True)
@@ -188,6 +195,8 @@ def main():
             (run / "phone_tap.json").write_text(json.dumps(taps))
             good, were = tap_tally(json.loads(old.read_text()), taps)
             print(f"    Google's tap-to-cut  good stickers {good} / {were}, {time.time() - start:.0f}s", flush=True)
+    if trouble:
+        raise SystemExit(f"TROUBLE: no answer from {', '.join(sorted(set(trouble)))}")
 
 
 if __name__ == "__main__":

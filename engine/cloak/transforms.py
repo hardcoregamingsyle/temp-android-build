@@ -388,7 +388,24 @@ def patches(x, p):
     return ste_clamp(local + (y - local) * field(0.5, 1.4) + field(-0.12, 0.12))
 
 
-VIEWS = {"local_crop": local_crop, "spectrum": spectrum, "shrink_pad": shrink_pad, "patches": patches}
+def denoised(x, p):
+    """The picture after a real noise remover (OpenCV's non-local means), gentle to strong.
+
+    After it every cut-out AI finds you again, also those practised on. No slope runs back
+    through that program, so the way back goes through a plain blur, which treats fine and
+    broad noise much as it does. (Only runs on a computer, like `upload`.)
+    """
+    import cv2
+
+    seen = (x[0].detach().permute(1, 2, 0).cpu().numpy() * 255.0).round().clip(0, 255).astype("uint8")
+    strength = 6.0 + 12.0 * float(p[0])
+    clean = torch.from_numpy(cv2.fastNlMeansDenoisingColored(seen, None, strength, strength, 7, 21))
+    clean = clean.to(x.device, x.dtype).permute(2, 0, 1)[None] / 255.0
+    soft = gaussian_blur(x, 0.5 + 1.5 * p[1])
+    return soft + (clean - soft).detach()
+
+
+VIEWS = {"local_crop": local_crop, "spectrum": spectrum, "shrink_pad": shrink_pad, "patches": patches, "denoised": denoised}
 
 # Edits that move content around: every target must move with them.
 # They take (x, p, extent, box) instead of (x, p).
