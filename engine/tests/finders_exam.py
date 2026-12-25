@@ -3,9 +3,8 @@
     python finders_exam.py <run folder> [<run folder> ...] [threads=2] [finders=isnet,g_selfie]
 
 Each run folder holds photoN_protected.png and results.json. Every finder whose file is
-there (cloak/real/judges.py: five of a popular background remover, three of Google's for
-phones) looks at the protected picture and at
-the untouched photo after each of the battery's 33 travels, and its outline is compared
+there (cloak/real/judges.py: five of a popular background remover, three of Google's for phones,
+two small finders of people, five of other builds) looks at the protected picture and at the untouched photo after each of the battery's 33 travels, and its outline is compared
 with the true one. Two ways of reading an answer are both kept:
 
     plain      where the finder itself is more than half sure
@@ -35,7 +34,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
-from cloak.real.judges import FINDERS, PHONE_FINDERS, OnnxFinder, PhoneFinder, PhoneTap, finders_here, phone_judges_here, practised_answer  # noqa: E402
+from cloak.real.judges import PHONE_FINDERS, PhoneFinder, PhoneTap, finder, finders_here, known_finders, phone_judges_here, practised_answer  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 
 GOOD = 0.6
@@ -61,18 +60,21 @@ def exam(picture, you, eyes):
     return rows
 
 
-# Who made which finder. "Never met" is only said of one whose makers' other finders were not practised on either:
-# silueta is a shrunken copy of u2net and falls with it, which made an earlier "never met" number look too good.
+# Which finders have something in common: their makers, or the ready-made reader they start from. "Never met" is only
+# said of one that shares neither with a practised one: silueta is a shrunken copy of u2net and falls with it, which
+# made an earlier "never met" number look too good.
 MAKERS = {name: maker for maker, names in {
-    "U-2-Net and its successors": ("u2netp", "u2net", "silueta", "u2net_human", "isnet"),
+    "U-2-Net and its successors": ("u2netp", "u2net", "silueta", "u2net_human", "isnet", "ormbg"),
     "Google": ("g_selfie", "g_parts", "g_deeplab", "g_touch", "google tap"),
     "torchvision": ("lraspp", "deeplab_mobile", "deeplab_r50"),
+    "start from Swin": ("inspyrenet", "ben2", "birefnet"),
+    "start from DINOv2": ("eomt", "rfdetr"),
 }.items() for name in names}
 MARKS = {"met": "", "related": "~", "never met": "*"}
 
 
 def standing(name, practised):
-    """How a finder stands to those a picture was practised on: "met", "related" (same makers) or "never met"."""
+    """How a finder stands to those a picture was practised on: "met", "related" (see MAKERS) or "never met"."""
     if name in practised:
         return "met"
     return "related" if name in MAKERS and MAKERS[name] in {MAKERS.get(p) for p in practised} else "never met"
@@ -141,11 +143,11 @@ def main():
     torch.set_num_threads(threads)
     phone, can_tap = phone_judges_here()
     names = extra["finders"].split(",") if "finders" in extra else finders_here() + phone
-    if not names or set(names) - set(FINDERS) - set(PHONE_FINDERS):
-        raise SystemExit(f"no finder to judge with; known: {', '.join([*FINDERS, *PHONE_FINDERS])}")
+    if not names or set(names) - set(known_finders()) - set(PHONE_FINDERS):
+        raise SystemExit(f"no finder to judge with; known: {', '.join([*known_finders(), *PHONE_FINDERS])}")
     small = R.Finder()
     eyes = {"u2netp": lambda x: practised_answer(small, x)}
-    eyes.update({name: OnnxFinder(name, threads).answer for name in names if name in FINDERS})
+    eyes.update({name: finder(name, threads).answer for name in names if name not in PHONE_FINDERS})
     cutter = None
     start = time.time()
     for run in runs:
@@ -173,7 +175,7 @@ def main():
         (run / "finders.json").write_text(json.dumps(after))
         print(f"{run.name}, photo {photo}: good outlines still made / made from the untouched photo, {len(R.BATTERY)} travels, {time.time() - start:.0f}s", flush=True)
         for name, counts in tally(before, after).items():
-            name += {"met": " (practised)", "related": " (same makers)", "never met": ""}[standing(name, met_finders(notes))]
+            name += {"met": " (practised)", "related": " (related)", "never met": ""}[standing(name, met_finders(notes))]
             print(f"    {name:26s} plain {counts['plain'][0]:2d} / {counts['plain'][1]:2d}    stretched {counts['stretched'][0]:2d} / {counts['stretched'][1]:2d}", flush=True)
         if cutter:
             old = run.parent / f"_phone_tap_unprotected_photo{photo}.json"

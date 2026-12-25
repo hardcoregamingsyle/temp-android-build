@@ -3,11 +3,12 @@
 tests/harden.py makes them (and says why): what still fools them tends to fool AIs they never
 met. They are only ever practised on, never used as judges; the untouched originals judge.
 A toughened AI exists only once its file is in models/weights/hard; its name ends in "_h".
-The finders (u2netp.py, more_finders.py, people.py) can be toughened the same way.
+The finders (u2netp.py, more_finders.py, people.py, crowd.py) can be toughened the same way.
 """
 from __future__ import annotations
 
 from .base import WEIGHTS, load_state
+from .crowd import KINDS as OTHER_FINDERS
 from .efficient_sam import EfficientSam
 from .efficientvit_sam import EfficientVitSam
 from .mobile_sam import MobileSam
@@ -16,7 +17,7 @@ from .people import KINDS as PEOPLE_FINDERS
 from .sam2_tiny import Sam2Tiny
 
 FOLDER = WEIGHTS / "hard"
-FINDERS = {**SUBJECT_FINDERS, **PEOPLE_FINDERS}
+FINDERS = {**SUBJECT_FINDERS, **PEOPLE_FINDERS, **OTHER_FINDERS}
 KINDS = {kind.name: kind for kind in (MobileSam, EfficientSam, Sam2Tiny, EfficientVitSam)}
 MARK = "_h"
 

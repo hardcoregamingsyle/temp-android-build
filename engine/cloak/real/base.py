@@ -10,6 +10,7 @@ import collections
 import pickle
 import sys
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,26 @@ def use_code(folder: str):
     path = str(CODE / folder)
     if path not in sys.path:
         sys.path.insert(0, path)
+
+
+@contextmanager
+def alone(folder: str, names=(), stand_ins=None):
+    """Import from one downloaded project whose parts have everyday names (`names`: model, util, ...),
+    which another project may use as well: neither gets to see the other's.
+    `stand_ins`: {name: module} to be found instead of the real one meanwhile."""
+    names = {*names, *(n.split(".")[0] for n in stand_ins or {})}
+    path, kept = sys.path[:], {n: m for n, m in sys.modules.items() if n.split(".")[0] in names}
+    for n in kept:
+        del sys.modules[n]
+    sys.modules.update(stand_ins or {})
+    sys.path[:] = [str(CODE / folder)] + [p for p in path if not Path(p).resolve().is_relative_to(CODE.resolve())]
+    try:
+        yield
+    finally:
+        for n in [n for n in sys.modules if n.split(".")[0] in names]:
+            del sys.modules[n]
+        sys.modules.update(kept)
+        sys.path[:] = path
 
 
 _STORAGE = {

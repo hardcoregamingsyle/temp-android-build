@@ -11,6 +11,9 @@ on:
       rebuilt:
         description: 'also compare the rebuilt phone AIs with Google''s runner (1 or 0)'
         default: '1'
+      crowd:
+        description: 'also compare the finders of other builds with their makers'' own programs (1 or 0)'
+        default: '1'
 
 permissions:
   contents: read
@@ -30,6 +33,35 @@ jobs:
           lookup-only: true
       - if: steps.kept.outputs.cache-hit != 'true'
         run: python3 -I ci/get_people.py models
+      - uses: actions/cache@v6
+        id: crowd
+        with:
+          path: |
+            models/weights/crowd
+            models/code/TRACER
+            models/code/InSPyReNet
+            models/code/BEN2
+          key: crowd-${{ hashFiles('ci/get_crowd.py') }}
+          lookup-only: true
+      - if: steps.crowd.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_crowd.py models
+
+  crowd:
+    needs: files
+    if: inputs.crowd == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          crowd: true
+      - run: cd engine && nice -n 10 python -u tests/crowd_check.py photo=2 threads=4
+        env:
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
 
   rebuilt:
     needs: files
@@ -75,6 +107,7 @@ jobs:
       - uses: ./.github/actions/ready
         with:
           people: true
+          crowd: true
       - name: Practise and ask
         run: |
           cd engine

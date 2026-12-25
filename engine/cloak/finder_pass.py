@@ -22,7 +22,7 @@ other input sizes, two looks per step (400 steps), and lets the noise be stronge
 8) where the person is busiest (hair, patterned cloth) and hides it. On the strong picture of
 sample photo 1 the finder then still made a good outline after 4 of 33 edits instead of 12.
 
-A list of finders (cloak/real/more_finders.py, people.py) makes every look go through one of them,
+A list of finders (cloak/real/more_finders.py, people.py, crowd.py) makes every look go through one of them,
 drawn at random, so the noise cannot lean on one model's own weak spots. With `even=True` every look
 pushes equally hard, whatever scale its finder scores on, and finders that still see much of the
 person are drawn more often than those that have long lost sight of it.
@@ -41,7 +41,7 @@ from .perturbation import busy_map
 
 PLAIN_LOOKS = 0.3  # share of the practice looks at the picture as it is; the rest go through the app-upload edit
 # other sizes a finder may be fed, by its own size: (from, up to but not including, unit)
-SIZES = {320: (7, 18, 32), 520: (10, 21, 32), 1024: (10, 17, 64)}
+SIZES = {320: (7, 18, 32), 384: (8, 16, 32), 520: (10, 21, 32), 1024: (10, 17, 64)}
 RIM = 8  # pixels round the person that keep the full limit
 SPARE = 0.2  # even=True: what a finder that sees nothing of the person any more still counts when the next one is drawn
 SURE = 2.0  # the finder's raw score on the person is pushed below minus this (a 12% "yes")

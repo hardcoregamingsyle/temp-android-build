@@ -28,6 +28,7 @@ jobs:
       - uses: ./.github/actions/ready
         with:
           people: true
+          crowd: true
       - name: The toughened AIs
         if: inputs.hard_run != ''
         uses: actions/download-artifact@v8
@@ -70,6 +71,7 @@ jobs:
       - uses: ./.github/actions/ready
         with:
           people: true
+          crowd: true
       - name: The practised picture
         uses: actions/download-artifact@v8
         with:

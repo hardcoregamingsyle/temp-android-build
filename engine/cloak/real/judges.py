@@ -17,6 +17,7 @@ download page and are run the way that tool runs them:
 Two small finders of people from other makers, never practised on (Apache-2.0):
     modnet       cuts portraits out (ZHKKKe/MODNet, the ready-to-run copy by Xenova)
     pphumanseg   Baidu's, from OpenCV's model collection
+And those of crowd.py, run with their makers' own code: eomt, tracer, inspyrenet, ben2, rfdetr
 
 Google's own models for phones (MediaPipe, Apache-2.0), a family of its own; they need
 Google's runtime (pip package mediapipe):
@@ -32,6 +33,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from . import crowd
 from .base import WEIGHTS, RealSam, load_state, photo_extent, use_code
 from .mobile_sam import MobileSam
 from .sam2_tiny import Sam2Tiny
@@ -142,7 +144,31 @@ def _finder(name):
 
 
 def finders_here():
-    return [name for name in FINDERS if _finder(name)[0].is_file()]
+    """Those of FINDERS and of crowd.py whose files are here."""
+    return [name for name in FINDERS if _finder(name)[0].is_file()] + crowd.here()
+
+
+def known_finders():
+    return [*FINDERS, *crowd.JUDGES]
+
+
+def finder(name, threads=2):
+    """One of known_finders(), ready to be asked: .answer(canvas)"""
+    return OnnxFinder(name, threads) if name in FINDERS else CrowdFinder(name)
+
+
+def _photo(x):
+    """The photo on the canvas `x`, as an app would hold it."""
+    h, w = photo_extent(x)
+    return Image.fromarray(np.rint(x[0, :, :h, :w].permute(1, 2, 0).cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8))
+
+
+def _spread(out, x):
+    """An answer of any size, stretched over the photo on the canvas `x`; the padding reads 0."""
+    h, w = photo_extent(x)
+    full = np.zeros(x.shape[-2:], np.float32)
+    full[:h, :w] = np.asarray(Image.fromarray(np.asarray(out, np.float32)).resize((w, h), Image.BILINEAR))
+    return full
 
 
 class OnnxFinder:
@@ -160,12 +186,11 @@ class OnnxFinder:
 
     def answer(self, x):
         """How sure it is, per pixel of the canvas `x` (0..1, not stretched); the padding reads 0."""
-        h, w = photo_extent(x)
-        photo = Image.fromarray(np.rint(x[0, :, :h, :w].permute(1, 2, 0).cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8))
+        photo = _photo(x)
         size, plain = (self.side, self.side), self.more.get("plain", False)
         if "keep" in self.more:
-            unit, scale = self.more["keep"], self.side / min(h, w)
-            size = tuple(max(1, int(v * scale + 1e-6) // unit) * unit for v in (w, h))
+            unit, scale = self.more["keep"], self.side / min(photo.size)
+            size = tuple(max(1, int(v * scale + 1e-6) // unit) * unit for v in photo.size)
         small = np.asarray(photo.resize(size, Image.BILINEAR if plain else Image.LANCZOS), np.float32)
         small = (small / (255.0 if plain else max(float(small.max()), 1e-6)) - self.mean) / self.std
         out = self.session.run(None, {self.entry: small.transpose(2, 0, 1)[None].astype(np.float32)})[0]
@@ -173,9 +198,17 @@ class OnnxFinder:
         out = out[1] - out[0] if self.more.get("two") else out[0]
         if self.squash or self.more.get("two"):
             out = 1.0 / (1.0 + np.exp(-out))
-        full = np.zeros(x.shape[-2:], np.float32)
-        full[:h, :w] = np.asarray(Image.fromarray(out).resize((w, h), Image.BILINEAR))
-        return full
+        return _spread(out, x)
+
+
+class CrowdFinder:
+    """One of crowd.py's, asked the way its makers do it."""
+
+    def __init__(self, name):
+        self.name, self.eye = name, crowd.JUDGES[name]()
+
+    def answer(self, x):
+        return _spread(self.eye.sure(_photo(x)), x)
 
 
 PHONE = WEIGHTS / "google"

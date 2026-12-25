@@ -43,6 +43,18 @@ jobs:
           lookup-only: true
       - if: steps.people.outputs.cache-hit != 'true'
         run: python3 -I ci/get_people.py models
+      - uses: actions/cache@v6
+        id: crowd
+        with:
+          path: |
+            models/weights/crowd
+            models/code/TRACER
+            models/code/InSPyReNet
+            models/code/BEN2
+          key: crowd-${{ hashFiles('ci/get_crowd.py') }}
+          lookup-only: true
+      - if: steps.crowd.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_crowd.py models
 
   untouched:
     needs: models
@@ -60,6 +72,7 @@ jobs:
       - uses: ./.github/actions/ready
         with:
           people: true
+          crowd: true
       - run: bash ci/untouched.sh
         env:
           PHOTO: ${{ matrix.photo }}

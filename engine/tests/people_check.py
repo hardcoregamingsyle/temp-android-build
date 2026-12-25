@@ -3,7 +3,7 @@
     python people_check.py <out folder> [photo=2] [teams=g_selfie;lraspp;u2netp,u2net,isnet;all] [steps=80] [limit=4] [threads=4]
                            [plain=limit/2] [even=1] [reframe=1 busiest=8 looks=2]
 
-First every finder of people whose file is here (cloak/real/people.py) looks at the untouched photo:
+First every finder of people.py and crowd.py (cloak/real) looks at the untouched photo:
 does it find the person, and how long does one practice look take? Then each team (teams are split
 by ";", "all" = every one of them together) practises a faint layer of its own, `steps` looks per
 member, and EVERY judge says what it still finds. That gives one table: a line per team, a column per
@@ -30,12 +30,14 @@ sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
 from cloak import finder_pass  # noqa: E402
-from cloak.real import people  # noqa: E402
+from cloak.real import crowd, people  # noqa: E402
 from cloak.real.hard import FINDERS, finder_team  # noqa: E402
-from cloak.real.judges import OnnxFinder, PhoneFinder, PhoneTap, finders_here, phone_judges_here, practised_answer  # noqa: E402
+from cloak.real.judges import PhoneFinder, PhoneTap, finder, finders_here, phone_judges_here, practised_answer  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 
 TRAVELS = ("nothing", "jpeg 50", "half size")
+PARTNERS = {**people.KINDS, **crowd.KINDS}  # to practise on, next to u2netp, u2net and isnet
+ONLY_JUDGES = ("modnet", "pphumanseg", "ben2", "rfdetr")
 
 
 def match(a, b):
@@ -57,7 +59,7 @@ def panel(img, you, threads):
         return lambda c, r, v: match((look(c) > 0.5) & v, r)
 
     for name in finders_here():
-        eyes[name] = wrap(OnnxFinder(name, threads).answer)
+        eyes[name] = wrap(finder(name, threads).answer)
     phone, can_tap = phone_judges_here()
     for name in phone:
         google = PhoneFinder(name, x, real)
@@ -120,8 +122,9 @@ def main():
     if odd:
         raise SystemExit(f"unknown: {', '.join(sorted(odd))}; known: {', '.join(FINDERS)}")
     # every file has to be here, or the table would quietly be a smaller one
-    usable, trouble = [], [f"{n} (no file)" for n in [*people.KINDS, "modnet", "pphumanseg"] if n not in people.here() + finders_here()]
-    for name in people.here():
+    partners = people.here() + crowd.here(crowd.KINDS)
+    usable, trouble = [], [f"{n} (no file)" for n in [*PARTNERS, *ONLY_JUDGES] if n not in partners + finders_here()]
+    for name in partners:
         try:
             works, line = first_look(name, x, real, valid)
             print(f"    {name:15s} {line}", flush=True)
@@ -137,7 +140,7 @@ def main():
     print("\njudges on the untouched photo: " + ", ".join(f"{n} {np.mean(v):.2f}" for n, v in table["untouched"].items()), flush=True)
     for team in asked:
         names = usable if team == "all" else team.split(",")
-        if not names or any(n in people.KINDS and n not in usable for n in names):
+        if not names or any(n in PARTNERS and n not in usable for n in names):
             print(f"{team}: left out, not all of it runs here", flush=True)
             continue
         begin = time.time()
