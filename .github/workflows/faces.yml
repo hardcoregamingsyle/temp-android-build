@@ -1,0 +1,89 @@
+name: faces
+
+# Tests the noise layer that makes AIs read somebody else's face from a photo, on public
+# sample photos and with openly licensed face recognisers. Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: 'JSON list: [{"name":"a","photos":"1,2","practise":"sphere36,mobile3l,facenet_vgg","more":"limit=10 plain=5"}]'
+        required: true
+      from:
+        description: 'number of an earlier noise run whose pictures the layer is put on ("box" in the plan names its results)'
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  models:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: main
+        with:
+          path: models
+          key: models-${{ hashFiles('ci/get_models.py') }}
+          lookup-only: true
+      - if: steps.main.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_models.py models
+
+  face_models:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: faces
+        with:
+          path: models_faces
+          key: faces-${{ hashFiles('ci/get_faces.py') }}
+          lookup-only: true
+      - if: steps.faces.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_faces.py models_faces
+
+  face:
+    needs: [models, face_models]
+    name: ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.plan) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - uses: actions/cache/restore@v6
+        with:
+          path: models_faces
+          key: faces-${{ hashFiles('ci/get_faces.py') }}
+          fail-on-cache-miss: true
+      - run: cp -r models_faces/. models/ && pip install --quiet requests
+      - if: matrix.job.box != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.job.box }}
+          path: results/real
+          run-id: ${{ inputs.from }}
+          github-token: ${{ github.token }}
+      - name: Practise and ask
+        run: bash ci/face.sh
+        env:
+          NAME: ${{ matrix.job.name }}
+          PHOTOS: ${{ matrix.job.photos }}
+          PRACTISE: ${{ matrix.job.practise }}
+          MORE: ${{ matrix.job.more }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: faces-${{ matrix.job.name }}
+          path: results/faces/
+          retention-days: 5

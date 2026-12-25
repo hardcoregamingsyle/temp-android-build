@@ -1,0 +1,143 @@
+"""A noise layer on the face, against the AIs that read WHOSE face it is.
+
+It pushes the face code (see cloak/real/faces.py) that recognisers read from the photo as far
+away from your real code as the limits allow, for every recogniser it practises on and after
+the edits photos go through on their way (another size, JPEG, blur, filters, a mirror).
+
+Recognisers look at a face as a 112 to 160 pixel picture, however big the photo is, so finer
+noise than that is wasted: the layer is drawn on a grid of about that size and stretched
+smoothly over the face. Where skin is smooth it may move a pixel by `plain` steps of 255 at
+most, on eyes, lips, beard and hair (which hide more) by up to `limit`; colour has a limit of
+its own (`tint`), because eyes are poor at seeing small colour changes.
+
+Experimental: what was measured is in results/research/round1_screening.md. Not used by the app.
+"""
+from __future__ import annotations
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+from . import transforms as T
+from .perturbation import busy_map
+from .real.faces import fit
+
+AROUND = 1.7  # the part of the picture that is worked on, in face cut-outs
+EDGE = 10.0  # the layer fades out over this many units (of the 112 a face cut-out measures) at the rim of the cut-out
+
+
+def _tensor(rgb):
+    return torch.from_numpy(np.asarray(rgb, np.float32) / 255.0).permute(2, 0, 1)[None]
+
+
+def _square(points, shape):
+    """The part of the picture round the face: top, bottom, left, right."""
+    there = fit(points)
+    back = np.linalg.inv(there[:, :2])
+    cx, cy = back @ (np.array([56.0, 56.0]) - there[:, 2])
+    half = 56.0 * AROUND * float(np.sqrt(abs(np.linalg.det(back))))
+    h, w = shape
+    return max(0, int(cy - half)), min(h, int(cy + half) + 1), max(0, int(cx - half)), min(w, int(cx + half) + 1)
+
+
+def _share(points, shape):
+    """1 inside the face cut-out, fading to 0 at its rim (H x W)."""
+    there = fit(points)
+    ys, xs = np.mgrid[0 : shape[0], 0 : shape[1]].astype(np.float32)
+    u = there[0, 0] * xs + there[0, 1] * ys + there[0, 2]
+    v = there[1, 0] * xs + there[1, 1] * ys + there[1, 2]
+    inside = np.minimum(np.minimum(u, 112.0 - u), np.minimum(v, 112.0 - v))
+    t = np.clip(inside / EDGE, 0.0, 1.0)
+    return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+
+
+def _look(x, points, rng):
+    """The face as the next tool may get it: uploaded, blurred, filtered, mirrored; and points found a little off."""
+    p = torch.from_numpy(rng.random(T.P_LEN).astype(np.float32))
+    roll = rng.random()
+    if roll < 0.65:
+        x = T.upload(x, p)
+    elif roll < 0.75:
+        x = T.gaussian_blur(x, 0.3 + 1.5 * float(p[0]))
+    if rng.random() < 0.3:
+        x = T.color(x, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
+    points = np.array(points, np.float64)
+    if rng.random() < 0.3:
+        x = x.flip(-1)
+        points[:, 0] = x.shape[-1] - 1 - points[:, 0]
+        points = points[[1, 0, 2, 4, 3]]
+    span = float(np.linalg.norm(points[0] - points[1]))
+    return x.clamp(0, 1), points + rng.normal(0.0, 0.025 * span, points.shape)
+
+
+def practise(original, picture, points, readers, steps=300, limit=10.0, plain=5.0, tint=8.0, fine=1.0, looks=1, lr=0.12, seed=0,
+             goal=-1.0, progress=None):
+    """`picture` with the face layer added (uint8, same size).
+
+    original  the untouched photo: whose face it really is
+    picture   what the layer is added to
+    points    the five points of the face, in picture pixels (cloak.real.faces.FaceSpotter)
+    readers   the recognisers to practise on
+    limit, plain, tint   how far brightness may move where the face is busy / smooth, and colour (steps of 255)
+    fine      how fine the layer's grid is: 1 = as fine as a 112 pixel cut-out of the face
+    goal      stop pushing a recogniser's likeness to the real code below this
+    """
+    if original.shape != picture.shape:
+        raise ValueError("the photo and the picture must have the same size")
+    top, bottom, left, right = _square(points, original.shape[:2])
+    clean, base = _tensor(original[top:bottom, left:right]), _tensor(picture[top:bottom, left:right])
+    here = np.asarray(points, np.float64) - [left, top]
+    h, w = clean.shape[-2:]
+    share = torch.from_numpy(_share(here, (h, w)))[None, None]
+    with torch.no_grad():
+        busy = busy_map(clean)
+        light = (plain + (limit - plain) * busy) * share / 255.0
+        colour = torch.full_like(light, tint / 255.0) * share
+    cell = max(1.0, 1.0 / (float(np.sqrt(np.linalg.det(fit(here)[:, :2]))) * fine))  # picture pixels per grid cell
+    grid = (max(4, round(h / cell)), max(4, round(w / cell)))
+    rng = np.random.default_rng(seed)
+    raw = torch.from_numpy(rng.normal(0.0, 0.3, (1, 3, *grid)).astype(np.float32)).requires_grad_(True)
+    opt = torch.optim.Adam([raw], lr=lr)
+    slow = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps, eta_min=lr * 0.1)
+    with torch.no_grad():  # the real code: the untouched face, read the plain way
+        real = [r.code(clean, here) for r in readers]
+
+    def layer():
+        y, cb, cr = torch.tanh(F.interpolate(raw, size=(h, w), mode="bicubic", align_corners=False)).split(1, 1)
+        y, cb, cr = y * light, cb * colour, cr * colour
+        return torch.cat([y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb], 1)
+
+    likeness = [1.0] * len(readers)
+    for step in range(1, steps + 1):
+        opt.zero_grad()
+        now = (base + layer()).clamp(0, 1)
+        total = 0.0
+        for _ in range(looks):
+            look, found = _look(now, here, rng)
+            wide, smooth = float(rng.uniform(0.94, 1.10)), bool(rng.random() < 0.6)
+            each = torch.stack([(r.code(look, found, wide, smooth) * real[i]).sum() for i, r in enumerate(readers)])
+            pushed = each.clamp(min=goal)
+            total = total + (0.5 * pushed.mean() + 0.5 * pushed.max()) / looks
+            likeness = [0.9 * a + 0.1 * float(b) for a, b in zip(likeness, each)]
+        total.backward()
+        opt.step()
+        slow.step()
+        if progress is not None:
+            progress(step, steps, likeness)
+    with torch.no_grad():
+        added = layer()[0].permute(1, 2, 0).numpy() * 255.0
+    out = picture.astype(np.float32)
+    out[top:bottom, left:right] += added
+    return np.clip(np.rint(out), 0, 255).astype(np.uint8)
+
+
+def side_by_side(original, protected, points, height=520):
+    """A picture of the face before and after, for people to look at."""
+    top, bottom, left, right = _square(points, original.shape[:2])
+    parts = [Image.fromarray(p[top:bottom, left:right]) for p in (original, protected)]
+    parts = [p.resize((max(1, round(p.width * height / p.height)), height), Image.LANCZOS) for p in parts]
+    page = Image.new("RGB", (sum(p.width for p in parts) + 8, height), "white")
+    page.paste(parts[0], (0, 0))
+    page.paste(parts[1], (parts[0].width + 8, 0))
+    return page
