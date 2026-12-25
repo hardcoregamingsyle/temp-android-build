@@ -12,6 +12,9 @@ on:
       # number of an earlier run that already holds the practised picture: only judge
       from: {type: string, default: ''}
       untouched_run: {type: string, default: ''}
+      # number of the harden run, and the name (or pattern) of its results, that hold the toughened AIs of the team
+      hard_run: {type: string, default: ''}
+      hard_set: {type: string, default: ''}
 
 jobs:
   practise:
@@ -23,6 +26,17 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ready
+      - name: The toughened AIs
+        if: inputs.hard_run != ''
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.hard_set || 'name-a-set' }}
+          path: hard_in
+          run-id: ${{ inputs.hard_run }}
+          github-token: ${{ github.token }}
+      - name: Put them in place
+        if: inputs.hard_run != ''
+        run: bash ci/hard.sh
       - name: Practise
         run: bash ci/practise.sh
         env:
@@ -67,6 +81,17 @@ jobs:
           path: results/real
           run-id: ${{ inputs.untouched_run || github.run_id }}
           github-token: ${{ github.token }}
+      - name: The toughened AIs
+        if: inputs.hard_run != ''
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.hard_set || 'name-a-set' }}
+          path: hard_in
+          run-id: ${{ inputs.hard_run }}
+          github-token: ${{ github.token }}
+      - name: Put them in place
+        if: inputs.hard_run != ''
+        run: bash ci/hard.sh
       - name: Finder layer and judging
         run: bash ci/judge.sh
         env:

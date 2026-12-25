@@ -76,3 +76,5 @@ jobs:
       layers: ${{ toJSON(matrix.job.layers) }}
       from: ${{ matrix.job.from || '' }}
       untouched_run: ${{ inputs.untouched_run }}
+      hard_run: ${{ matrix.job.hard_run || '' }}
+      hard_set: ${{ matrix.job.hard_set || '' }}

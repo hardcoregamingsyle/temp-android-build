@@ -56,7 +56,7 @@ torch.set_num_threads(int(EXTRA.get("threads", 1)))
 import protect_photo  # noqa: E402
 import run_real as R  # noqa: E402
 from cloak import finder_pass  # noqa: E402
-from cloak.real.more_finders import team  # noqa: E402
+from cloak.real.hard import finder_team as team, plain_names  # noqa: E402
 from cloak.verify import edit, predict  # noqa: E402
 from finders_exam import outline  # noqa: E402
 
@@ -139,7 +139,7 @@ def main():
     notes = OUT.parent / "results.json"
     if notes.exists():
         run = json.loads(notes.read_text())
-        run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": names,
+        run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": plain_names([*run.get("finders practised", []), *names]),
                     "finder layer": dict(steps=steps, limit=limit, plain=plain, **more)})
         notes.write_text(json.dumps(run))
     label = f"finder layer (limit {limit:g}, smooth background {plain:g}, {steps} looks)" + (" on top of the base picture" if base is not img else "")

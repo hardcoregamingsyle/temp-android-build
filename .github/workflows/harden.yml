@@ -1,0 +1,81 @@
+name: harden
+
+# Retrains practice AIs a little, so that noise made on them carries over to AIs they never met.
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: 'JSON list: [{"name":"a-mobilesam","model":"mobilesam","more":"minutes=150 reach=2 rate=2e-5","start":""}]'
+        required: true
+      from:
+        description: 'number of an earlier run of this workflow whose results are taken further (plan: start = its result name)'
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  photos:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: kept
+        with:
+          path: photos
+          key: photos-${{ hashFiles('ci/get_photos.py') }}
+          lookup-only: true
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_photos.py photos
+
+  harden:
+    needs: photos
+    name: ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.plan) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - uses: actions/cache/restore@v6
+        with:
+          path: photos
+          key: photos-${{ hashFiles('ci/get_photos.py') }}
+          fail-on-cache-miss: true
+      - name: The earlier result
+        if: matrix.job.start != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: hard-${{ matrix.job.start }}
+          path: earlier
+          run-id: ${{ inputs.from }}
+          github-token: ${{ github.token }}
+      - name: Toughen
+        run: |
+          START=""
+          if [ -n "$EARLIER" ]; then
+            if [ ! -f "earlier/$MODEL.pt" ]; then echo "$EARLIER holds no $MODEL"; exit 1; fi
+            START="start=../earlier/$MODEL.pt"
+          fi
+          cd engine
+          # shellcheck disable=SC2086
+          nice -n 10 python -u tests/harden.py "$MODEL" ../photos ../out threads=4 $MORE $START
+        env:
+          MODEL: ${{ matrix.job.model }}
+          MORE: ${{ matrix.job.more }}
+          EARLIER: ${{ matrix.job.start }}
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hard-${{ matrix.job.name }}
+          path: out/
+          retention-days: 10

@@ -26,16 +26,18 @@ sys.path.insert(0, str(ENGINE / "tests"))
 
 import run_real as R  # noqa: E402
 from cloak.engine import Cloaker, Config  # noqa: E402
+from cloak.real import hard  # noqa: E402
 from cloak.removers import CHECKS, EXAM  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 from cloak.transforms import EDITS as T_EDITS  # noqa: E402
 
 PRACTISED, LEVEL, STEPS, OUT = sys.argv[2], sys.argv[3], int(sys.argv[4]), Path(sys.argv[5])
 EXTRA_ARGS = dict(a.split("=", 1) for a in sys.argv[6:])
-KNOWN = {"views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "ghost", "counter"}
+KNOWN = {"views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "ghost", "counter", "finders"}
 if set(EXTRA_ARGS) - KNOWN:
     raise SystemExit(f"unknown settings: {sorted(set(EXTRA_ARGS) - KNOWN)}")
-PRACTISED = [n for n in PRACTISED.split(",") if n]
+TEAM = [n for n in PRACTISED.split(",") if n]  # may hold toughened AIs ("mobilesam_h", see cloak/real/hard.py)
+PRACTISED = hard.plain_names(TEAM)  # the AIs behind them: those count as practised when the originals judge
 def switch(name):
     """An on/off setting: only 0/1, no/yes, off/on are taken, so a slip is not read as "on"."""
     value = EXTRA_ARGS.get(name, "0").lower()
@@ -99,7 +101,8 @@ if FACEGOAL not in ("hide", "spoil"):
 ZONES = EXTRA_ARGS.get("zones", "")  # a parts map (tests/parts.py): the shield is then exactly face + bare skin
 if FACEASKS and not ZONES:
     raise SystemExit("faceasks=1 does nothing without a parts map: give zones= as well")
-FINDER = switch("finder")  # also practise on the "main subject" finder, which a sticker button asks first (off: only pointing at you is practised)
+FINDERS = [n for n in EXTRA_ARGS.get("finders", "").split(",") if n]  # several finders, handed out to the practised AIs in turn: finders=u2netp,u2net,isnet (or u2net_h ..., see cloak/real/hard.py)
+FINDER = bool(FINDERS) or switch("finder")  # also practise on the "main subject" finder, which a sticker button asks first (off: only pointing at you is practised)
 HAIR = float(EXTRA_ARGS.get("hair", -1.0))  # with zones=: the most the noise may change your hair, in steps (below 0 = no limit of its own)
 HAIRLIFT = float(EXTRA_ARGS.get("hairlift", -1.0))  # with zones=: the noise may lighten a hair pixel by at most this share of its own brightness (darkening stays free); below 0 = off
 HAIRCHROMA = float(EXTRA_ARGS.get("hairchroma", -1.0))  # with zones=: share of the noise's colour kept in the hair (0 = brightness only there); below 0 = as everywhere
@@ -147,12 +150,14 @@ EXTRA = {"half size": CHECKS["half size"], "screenshot": CHECKS["screenshot"]}  
 t0 = time.time()
 finder = R.Finder()
 sams = {name: cls(finder=finder) for name, cls in R.MODELS.items()}
-if any(n not in sams for n in PRACTISED):
-    raise SystemExit(f"models must be some of {list(sams)}")
+teachers = {**sams, **{name: cls(finder=finder) for name, cls in hard.here().items() if name in TEAM}}
+if any(n not in teachers for n in TEAM):
+    raise SystemExit(f"models must be some of {list(sams)}, or toughened ones: {list(hard.here())}")
 img = R.load_photo(R.SAMPLES / R.PHOTOS[PHOTO])
 ref = R.consensus(img, [sams[n] for n in R.REFEREES], finder)
-students = [sams[n] for n in PRACTISED]
-seen_you = R.consensus(img, students, finder)
+students = [teachers[n] for n in TEAM]
+finder_crew = hard.finder_team(FINDERS)
+seen_you = R.consensus(img, [sams[n] for n in PRACTISED], finder)  # (the originals, so a toughened team is made for the same outline)
 
 
 def look(picture):
@@ -200,6 +205,8 @@ quiet = 0
 for student in students:
     if not FINDER:
         student.finder = None  # only "someone points at you" is practised
+    elif FINDERS:
+        student.finder = finder_crew[students.index(student) % len(finder_crew)]
     student.feature_weight = PICTURE
     student.picture_on_you = YOUPICTURE
     student.middle_clicks = MIDDLE
@@ -217,7 +224,7 @@ cfg = Config(
     views=VIEWS, view_share=VIEW_SHARE, finest=FINEST, chroma=CHROMA, focus=FOCUS, smooth_sigma=SMOOTH, busy_power=BUSY, band_gain=BAND, lr=LR, blotch=BLOTCH, lone_edges=EDGES, cap=CAP, soften=SOFTEN, dark=DARK, band_texture=BANDTEX, soften_yardstick=YARDSTICK, soften_person=PERSON, eye=EYE, eye_wall=WALL, blue=BLUE, lr_end=SETTLE, shift=SHIFT, shift_lone=LONE, skin=SKIN, skin_shift=SKINSHIFT, texture=TEXTURE, organic=ORGANIC, base=BASE, shade=SHADE, skin_texture=SKINTEXTURE, cloud=CLOUD, seam=SEAM, face=FACE, body=BODY, zones=ZONES, hair=HAIR, hair_light=HAIRLIGHT, hair_lift=HAIRLIFT, hair_chroma=HAIRCHROMA, jitter=GHOST, counter=COUNTER,
 )
 cloaker = Cloaker(img, students, cfg, seed=SEED + PHOTO, real_mask=seen_you)
-print(f"photo {PHOTO + 1} ({R.PHOTOS[PHOTO][:24]}), level {LEVEL}, practising on {', '.join(PRACTISED)}, extra views {VIEWS or 'none'} on {VIEW_SHARE:.0%} of edited looks, "
+print(f"photo {PHOTO + 1} ({R.PHOTOS[PHOTO][:24]}), level {LEVEL}, practising on {', '.join(TEAM)}, extra views {VIEWS or 'none'} on {VIEW_SHARE:.0%} of edited looks, "
       f"picture aim {PICTURE}, finest grid 1/{FINEST}, colour kept {CHROMA:.0%}, allowance far from you {FOCUS:.0%}, pay-no-attention {'ON for ' + str(quiet) + ' layers' if PNA else 'off'}: "
       f"before any noise, pointed " + ", ".join(f"{b['all']:.2f}" for b in cloaker.base_bare) + f"; set-up took {time.time() - t0:.0f}s", flush=True)
 if PICTURE and "local_crop" in VIEWS and not YOUPICTURE:
@@ -301,11 +308,11 @@ change = float(np.abs(picture.astype(int) - img.astype(int)).mean())
 after = look(picture)
 show(f"PROTECTED, level {LEVEL}: PSNR {psnr:.1f} dB, SSIM {ssim:.3f}, average change {change:.1f} of 255, {time.time() - start:.0f}s", after)
 (OUT / "results.json").write_text(json.dumps({
-    "practised": PRACTISED, "level": LEVEL, "steps": STEPS, "psnr": psnr, "ssim": ssim, "change": change,
+    "practised": PRACTISED, "team": TEAM, "level": LEVEL, "steps": STEPS, "psnr": psnr, "ssim": ssim, "change": change,
     "views": None if RANDOM else VIEWS, "view_share": None if RANDOM else VIEW_SHARE, "picture": None if RANDOM else PICTURE,
     "finest": FINEST, "pna": None if RANDOM else PNA, "chroma": CHROMA, "focus": FOCUS, "random": RANDOM, "match": MATCH,
     "decay": None if RANDOM else DECAY, "skip": None if RANDOM else SKIP, "smooth": None if RANDOM else SMOOTH, "ghost": None if RANDOM else GHOST, "counter": None if RANDOM else COUNTER, "seed": SEED,
-    "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM,
+    "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM, "finders practised": hard.plain_names(FINDERS) if FINDERS and not RANDOM else ["u2netp"],
     "shift_size": cloaker.shift_size(), "before": before, "after": after, "pointed": seen, "pointed at the face": face_seen,
 }))
 print(f"done in {time.time() - t0:.0f}s", flush=True)
