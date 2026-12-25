@@ -25,8 +25,9 @@ get.CODE = {
 get.WEIGHTS = {
     "crowd/eomt/config.json": (f"{EOMT}/config.json", "sha256:de222958bcd41d63e57059ffb42bfedbe6dddc6f8ac61529af8558e86667d2cc"),
     "crowd/eomt/model.safetensors": (f"{EOMT}/model.safetensors", "sha256:516b0b23acace639cc27739593881dda1c0010b3bec06aae138b615717fb8855"),
-    # its makers publish no checksum: what came first is printed below, to be written here
-    "crowd/TRACER-Efficient-0.pth": ("https://github.com/Karel911/TRACER/releases/download/v1.0/TRACER-Efficient-0.pth", "sha256:"),
+    # its makers publish no checksum: this is what came first, so later runs get the same file
+    "crowd/TRACER-Efficient-0.pth": ("https://github.com/Karel911/TRACER/releases/download/v1.0/TRACER-Efficient-0.pth",
+                                     "sha256:1b5b222bc242fc59e77fae2464d5cf23e112d5b77b1fe6a6700c2a68d473dec6"),
     "crowd/inspyrenet_fast.pth": ("https://github.com/plemeri/transparent-background/releases/download/1.2.12/ckpt_fast.pth",
                                   "md5:9efdbfbcc49b79ef0f7891c83d2fd52f"),
     # these two only judge

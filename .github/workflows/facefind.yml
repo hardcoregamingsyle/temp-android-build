@@ -1,12 +1,13 @@
 name: facefind
 
 # Asks openly licensed face finders (the first step of every face-swap tool) whether they still
-# find the face in pictures an earlier noise run made. Nothing is swapped. Started by hand only.
+# find the face in pictures an earlier noise run made, and (hide) tries a grain layer on the face
+# against them first. Nothing is swapped or redrawn. Started by hand only.
 on:
   workflow_dispatch:
     inputs:
       plan:
-        description: 'JSON list: [{"name":"a","run":"<number of the noise run>","which":"practised-t3_p*"}]'
+        description: 'JSON list: [{"name":"a","run":"<number of the noise run, or empty>","which":"practised-t3_p*"},{"name":"b","run":"<number>","which":"judged-t3_p2_trio","only":"t3_p2_trio","photo":2,"hide":["limit=4 name=u4","on limit=4 name=s4"]}]'
         required: true
 
 permissions:
@@ -33,7 +34,7 @@ jobs:
     needs: finders
     name: find ${{ matrix.job.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -50,23 +51,52 @@ jobs:
           fail-on-cache-miss: true
       - run: cp -r models_ff/. models/
       - uses: actions/download-artifact@v8
+        if: matrix.job.run != ''
         with:
           pattern: ${{ matrix.job.which }}
           path: results/real
           merge-multiple: true
           run-id: ${{ matrix.job.run }}
           github-token: ${{ github.token }}
+      - name: Did the pictures that were asked for arrive?
+        if: matrix.job.run != ''
+        run: ls results/real/*/photo*_protected.png
+      - name: Are the two .onnx files read rightly?
+        if: matrix.job.hide
+        run: cd engine && python -u tests/onnx_check.py && python -u tests/onnx_check.py ../models/weights/face_finders/*.onnx
+        env:
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - name: A layer on the face against face finders
+        if: matrix.job.hide
+        run: |
+          mkdir -p out hidden && cd engine
+          jq -r '.[]' <<< "$HIDE" | while read -r line; do
+            read -r -a words <<< "$line"
+            if [ "${words[0]}" = on ]; then words=("on=../results/real/$ONLY" "${words[@]:1}"); fi
+            echo "== ${words[*]}"
+            nice -n 10 python -u tests/face_hide.py ../hidden photo="$PHOTO" threads=4 "${words[@]}" < /dev/null
+          done
+          cp -r ../hidden/. ../out/
+        env:
+          HIDE: ${{ toJSON(matrix.job.hide) }}
+          PHOTO: ${{ matrix.job.photo }}
+          ONLY: ${{ matrix.job.only }}
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
       - name: Ask the face finders
         run: |
-          ls results/real
+          mkdir -p results/real hidden && ls results/real hidden
           mkdir -p out && cd engine
           runs=()
-          for run in ../results/real/*/; do
+          for run in ../results/real/${ONLY:-*}/ ../hidden/*/; do
+            [ -d "$run" ] || continue
             if ls "$run"photo*_protected.png > /dev/null 2>&1 && [ -f "$run/results.json" ]; then runs+=("$run"); else echo "$run: no picture, left out"; fi
           done
           if [ "${#runs[@]}" = 0 ]; then echo "no picture was found to ask about"; exit 1; fi
           python -u tests/facefind.py "${runs[@]}" threads=4 out=../out
         env:
+          ONLY: ${{ matrix.job.only }}
           PYTHONWARNINGS: ignore
           OMP_NUM_THREADS: "4"
       - uses: actions/upload-artifact@v7

@@ -124,12 +124,13 @@ def tally(rows, sure):
     """{finder: counts}: rows are [travel, finder, usual before, best before, usual, best, off, others before, others]"""
     out = {}
     for travel, name, was, was_best, now, best, off, others_was, others in rows:
-        c = out.setdefault(name, dict(usual=[0, 0], any=[0, 0], good=[0, 0], sure=[], off=[], others=0, others_before=0, gone=[]))
+        c = out.setdefault(name, dict(usual=[0, 0], any=[0, 0], good=[0, 0], sure=[], off=[], others=0, others_before=0, gone=[], **{"no points": 0}))
         if was >= sure[name]:
             c["usual"][1] += 1
             c["usual"][0] += now >= sure[name]
             c["good"][1] += 1
-            c["good"][0] += now >= sure[name] and (off is None or off < OFF)
+            c["good"][0] += now >= sure[name] and off is not None and off < OFF
+            c["no points"] += now >= sure[name] and off is None
             c["sure"].append(now)
             if off is not None and now >= sure[name]:
                 c["off"].append(off)
@@ -190,8 +191,9 @@ def main():
         (into / "facefind.json").write_text(json.dumps({"photo": photo, "sure": sure, "rows": rows}))
         print(f"\n{run.name} (photo {photo}), {time.time() - start:.0f}s. After how many travels your face is still found:", flush=True)
         for name, c in tally(rows, sure).items():
-            print(f"    {name:10s} usual size {c['usual'][0]:2d} of {c['usual'][1]:2d}, any size {c['any'][0]:2d} of {c['any'][1]:2d}, with the points in the right place {c['good'][0]:2d}"
-                  f"; how sure on average {np.mean(c['sure'] or [0]):.2f}; points off by {np.mean(c['off'] or [np.nan]):.2f}; other \"faces\" {c['others_before']} before, {c['others']} now"
+            print(f"    {name:10s} usual size {c['usual'][0]:2d} of {c['usual'][1]:2d}, any size {c['any'][0]:2d} of {c['any'][1]:2d}, "
+                  + ("gives no points" if c["no points"] else f"with the points in the right place {c['good'][0]:2d} of {c['good'][1]:2d}, off by {np.mean(c['off'] or [np.nan]):.2f}")
+                  + f"; how sure on average {np.mean(c['sure'] or [0]):.2f}; other \"faces\" {c['others_before']} before, {c['others']} now"
                   f"{'; lost after: ' + ', '.join(c['gone']) if c['gone'] else ''}", flush=True)
     for finder in finders:
         finder.close()

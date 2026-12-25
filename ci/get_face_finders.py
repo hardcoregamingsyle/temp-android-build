@@ -23,10 +23,10 @@ get.CODE = {
 }
 get.WEIGHTS = {
     # its maker publishes no checksums: these are what came first, so later runs get the same files
-    "face_finders/retinaface_mv2.pth": (f"{RETINA}/retinaface_mv2.pth", "sha256:"),
-    "face_finders/retinaface_r34.pth": (f"{RETINA}/retinaface_r34.pth", "sha256:"),
-    # the start of the checksum is in the name its maker gave the file
-    "face_finders/s3fd-619a316812.pth": ("https://www.adrianbulat.com/downloads/python-fan/s3fd-619a316812.pth", "sha256:619a316812"),
+    "face_finders/retinaface_mv2.pth": (f"{RETINA}/retinaface_mv2.pth", "sha256:35546dc3fa22261670a24c575b9a3d111b06c2574a01fb64205c88d1a3dabe56"),
+    "face_finders/retinaface_r34.pth": (f"{RETINA}/retinaface_r34.pth", "sha256:c07f9d81c81c8f62dc92cf2ccef75bcf96df38fc50f25940b3a908fc506dbd62"),
+    # the start of this checksum is in the name its maker gave the file
+    "face_finders/s3fd-619a316812.pth": ("https://www.adrianbulat.com/downloads/python-fan/s3fd-619a316812.pth", "sha256:619a31681264d3f7f7fc7a16a42cbbe8b23f31a256f75a366e5a1bcd59b33543"),
     "face_finders/yoloface_8n.onnx": (f"{get.HF}/facefusion/models-3.0.0/resolve/728b9659bd9691bf32cbf7f61af478d94b7ba81e/yoloface_8n.onnx",
                                       "sha256:821cdbb1e65fbbabdde7dd0933f754797a343e56fd962729c61ffcefcd135929"),
     "face_finders/face_detection_yunet_2023mar.onnx": (

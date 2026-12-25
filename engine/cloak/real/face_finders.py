@@ -4,12 +4,15 @@ Every face-swap (deepfake) tool starts with one: no face found, nothing to swap.
 care whose face it is (that is faces.py). Openly licensed ones, each fed the way its own
 program feeds it:
 
-    yoloface               what the tool FaceFusion uses unless told otherwise (GPL-3.0); only judges
-    yunet                  OpenCV's (MIT); only judges
+    yoloface               what the tool FaceFusion uses unless told otherwise (GPL-3.0)
+    yunet                  OpenCV's (MIT)
     retina_mv2 retina_r34  RetinaFace by github.com/yakhyo/retinaface-pytorch (MIT)
     mtcnn                  github.com/timesler/facenet-pytorch (MIT); three small nets in a row
     s3fd                   github.com/1adrianb/face-alignment (BSD-3-Clause)
-    blaze                  Google's for phones (Apache-2.0), run by Google's own program; only judges
+    blaze                  Google's for phones (Apache-2.0), run by Google's own program
+
+As judges they run in the usual program for each. To practise on them, `maps` gives the same
+scores with their slopes: yoloface and yunet through onnx_net.py, blaze through lite.py.
 
 InsightFace's finders, which many tools use, are for non-commercial research only, so they
 are not here: what is measured with this file says nothing certain about them. No face is
@@ -18,7 +21,8 @@ swapped anywhere in this project.
 `faces(rgb)` gives one row per face: left, top, right, bottom, how sure (0..1), and five
 points (eyes, nose, corners of the mouth; not a number where a finder gives none), in pixels
 of the picture it was shown. Everything it is at least a little sure of (FAINT) is listed;
-`sure` says from where on its usual program calls it a face.
+`sure` says from where on it counts as found: 0.5, as in FaceFusion (RetinaFace's own makers
+draw a box from 0.6 on, so 0.5 is the stricter reading), 0.7 for MTCNN, which gives nothing below.
 """
 from __future__ import annotations
 
@@ -33,10 +37,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .base import CODE, WEIGHTS, alone, load_state
+from .lite import Lite
+from .onnx_net import Onnx
 
 FOLDER = WEIGHTS / "face_finders"
 USUAL = 640  # the longest side face-swap tools shrink a photo to before they look for faces
 FAINT = 0.05
+SURE = 2.0  # practice pushes the raw score below minus this (a 12% "yes"), as in finder_pass.py
+SUREST = 24  # how many of the surest places are pushed at a time
 
 
 def shrunk(rgb, longest=USUAL):
@@ -76,6 +84,13 @@ def thinned(rows, most):
 class FaceFinder:
     name, sure = "", 0.5
     sizes = (USUAL, 320, 1024)  # the usual size first; the others are what someone tries who does not give up
+    largest = 1024  # practice looks are no larger than this
+
+    def maps(self, x, face, rng):
+        """For practising. x: a small picture (1, 3, h, w), 0..1, with slopes; face: its outline in the same picture.
+        ([(cell size, how much it leans to "a face" at every cell: raw scores, above 0 = yes)], the size the picture has
+        in the frame the AI looks at, and where in that frame its corner lies: down, across)"""
+        raise NotImplementedError
 
     def rows(self, small):
         """The faces in a small RGB picture (uint8), in its own pixels."""
@@ -92,9 +107,34 @@ class FaceFinder:
         pass
 
 
+def cut_up(lean, h, w, steps=(8, 16, 32)):
+    """One long row of scores cut into the maps it is made of, one per cell size"""
+    maps, start = [], 0
+    for step in steps:
+        rows, cols = h // step, w // step
+        maps.append((step, lean[start : start + rows * cols].reshape(1, 1, rows, cols)))
+        start += rows * cols
+    if start != len(lean):
+        raise ValueError(f"{len(lean)} scores do not fit a picture of {w} x {h}")
+    return maps
+
+
+def before_sigmoid(net, x, answer):
+    """The name, inside an Onnx net, of the raw numbers whose sigmoid is `answer` (its scores 0..1 are flat where
+    it is sure: no slope to follow)."""
+    with torch.no_grad():
+        have = net.run([x], keep=True)
+        want = answer(have).reshape(-1)
+        for step in net.steps:
+            if step.kind == "Sigmoid" and have[step.outputs[0]].numel() == want.numel() and torch.allclose(have[step.outputs[0]].reshape(-1), want, atol=1e-6):
+                return step.inputs[0]
+    raise ValueError("the raw scores were not found")
+
+
 class YoloFace(FaceFinder):
     name, file = "yoloface", FOLDER / "yoloface_8n.onnx"
     sizes = (USUAL, 320)  # it reads nothing larger
+    largest, open = USUAL, None
 
     def __init__(self, threads=0):
         import onnxruntime
@@ -112,9 +152,17 @@ class YoloFace(FaceFinder):
         points = out[:, 5:].reshape(-1, 5, 3)[..., :2].reshape(-1, 10)
         return thinned(np.concatenate([middle - half, middle + half, out[:, 4:5], points], 1), 0.4)
 
+    def maps(self, x, face, rng):
+        h, w = x.shape[-2:]
+        frame = F.pad(x.flip(1), (0, USUAL - w, 0, USUAL - h))
+        if self.open is None:
+            self.open = Onnx.read(self.file)
+            self.lean = before_sigmoid(self.open, frame.detach(), lambda have: have[self.open.outputs[0]][0, 4])
+        return cut_up(self.open.run([frame], [self.lean])[self.lean].reshape(-1), USUAL, USUAL), (h, w), (0, 0)
+
 
 class YuNet(FaceFinder):
-    name, file = "yunet", FOLDER / "face_detection_yunet_2023mar.onnx"
+    name, file, open = "yunet", FOLDER / "face_detection_yunet_2023mar.onnx", None
 
     def __init__(self, threads=0):
         import cv2
@@ -129,9 +177,21 @@ class YuNet(FaceFinder):
         found = np.asarray(found, np.float64)
         return np.concatenate([found[:, :2], found[:, :2] + found[:, 2:4], found[:, 14:15], found[:, 4:14]], 1)
 
+    def maps(self, x, face, rng):
+        h, w = x.shape[-2:]
+        frame = F.pad(x.flip(1) * 255.0, (0, -w % 32, 0, -h % 32))  # OpenCV fills up to whole cells with black
+        if self.open is None:
+            self.open = Onnx.read(self.file)
+            self.lean = [[before_sigmoid(self.open, frame.detach(), lambda have, n=f"{what}_{step}": have[n]) for step in (8, 16, 32)] for what in ("cls", "obj")]
+        have = self.open.run([frame], sum(self.lean, []))
+        kind, there = (torch.cat([have[n].reshape(-1) for n in names]) for names in self.lean)
+        both = (F.logsigmoid(kind) + F.logsigmoid(there)) / 2  # it calls the root of the two chances its score
+        lean = both - torch.log(-torch.expm1(both.clamp(max=-1e-6)))
+        return cut_up(lean, *frame.shape[-2:]), (h, w), (0, 0)
+
 
 class TorchFinder(nn.Module, FaceFinder):
-    """One that can be practised on: `raw` keeps the slopes."""
+    """One that runs in PyTorch: `raw` keeps the slopes."""
 
     def __init__(self, net):
         super().__init__()
@@ -185,6 +245,14 @@ class Retina(TorchFinder):
         where, _, points = self.net(x.flip(1) * 255.0 - x.new_tensor(CAFFE).view(1, 3, 1, 1))
         return self._raw[0, :, 1] - self._raw[0, :, 0], where[0], points[0]
 
+    def maps(self, x, face, rng):
+        (h, w), lean, start, out = x.shape[-2:], self.raw(x)[0], 0, []
+        for step, sides in zip(self.steps, self.boxes):
+            rows, cols = math.ceil(h / step), math.ceil(w / step)
+            out.append((step, lean[start : start + rows * cols * len(sides)].reshape(rows, cols, len(sides)).amax(-1)[None, None]))
+            start += rows * cols * len(sides)
+        return out, (h, w), (0, 0)
+
     @torch.no_grad()
     def rows(self, small):
         lean, where, points = (t.double().numpy() for t in self.raw(self.tensor(small)))
@@ -219,6 +287,9 @@ class S3fd(TorchFinder):
         out = self.net(x.flip(1) * 255.0 - x.new_tensor(CAFFE).view(1, 3, 1, 1))
         return [(2 ** (i + 2), out[2 * i][:, 1] - out[2 * i][:, 0], out[2 * i + 1][0]) for i in range(len(out) // 2)]
 
+    def maps(self, x, face, rng):  # (its finest layer looks for faces of 16 pixels)
+        return [(step, lean[:, None]) for step, lean, _ in self.raw(x)[1:]], x.shape[-2:], (0, 0)
+
     @torch.no_grad()
     def rows(self, small):
         found = []
@@ -239,6 +310,13 @@ class Mtcnn(FaceFinder):
 
     def __init__(self, threads=0):
         self.net = _package("facenet_code", CODE / "facenet-pytorch" / "models")("mtcnn").MTCNN(keep_all=True, device=torch.device("cpu"))
+        self._raw = None
+        for net in (self.net.pnet, self.net.rnet, self.net.onet):
+            for p in net.parameters():
+                p.requires_grad_(False)
+            for part in net.modules():
+                if isinstance(part, nn.Softmax):
+                    part.register_forward_hook(lambda module, given, out: setattr(self, "_raw", given[0][:, 1] - given[0][:, 0]))
 
     def rows(self, small):
         from PIL import Image
@@ -253,9 +331,48 @@ class Mtcnn(FaceFinder):
             return np.zeros((0, 15))
         return np.concatenate([np.asarray(boxes, np.float64), np.asarray(sure, np.float64)[:, None], np.asarray(points, np.float64).reshape(-1, 10)], 1)
 
+    def maps(self, x, face, rng, stage=None):
+        """One of its three nets a look: each of them has to say yes before it calls something a face. The first
+        looks everywhere, in many sizes; the other two are shown the square the net before them pointed at."""
+        h, w = x.shape[-2:]
+        rows, cols, nothing = math.ceil(h / 8), math.ceil(w / 8), -20.0
+        ys, xs = torch.nonzero(face[0, 0] > 0.5, as_tuple=True)
+        if not len(ys):
+            return [(8, x.new_full((1, 1, rows, cols), nothing))], (h, w), (0, 0)
+        top, bottom, left, right = float(ys.min()), float(ys.max()) + 1, float(xs.min()), float(xs.max()) + 1
+        side, photo, painted = max(bottom - top, right - left), x * 255.0, []
+        stage = int(rng.integers(0, 3)) if stage is None else stage
+        if stage == 0:
+            scale = 12.0 / 20
+            while min(h, w) * scale >= 12:
+                if 0.5 * side <= 12 / scale <= 1.7 * side:
+                    self.net.pnet((F.interpolate(photo, size=(int(h * scale + 1), int(w * scale + 1)), mode="area") - 127.5) * 0.0078125)
+                    lean = self._raw[0]
+                    # answer (i, j) is about the little window whose middle is (2 j + 6.5, 2 i + 6.5) / scale
+                    down, across = (((torch.arange(n) + 0.5) * 8 * scale - 6.5) / 2 for n in (rows, cols))
+                    inside = ((down > -0.5) & (down < lean.shape[0] - 0.5))[:, None] & ((across > -0.5) & (across < lean.shape[1] - 0.5))[None]
+                    spots = lean[down.round().long().clamp(0, lean.shape[0] - 1)][:, across.round().long().clamp(0, lean.shape[1] - 1)]
+                    painted.append(torch.where(inside, spots, nothing))
+                scale *= 0.709
+        else:
+            own, crops, places = (24, 48)[stage - 1], [], []
+            for _ in range(4):
+                size = side * (0.8 + 0.45 * rng.random())
+                y = (top + bottom) / 2 + (rng.random() - 0.5) * 0.3 * side - size / 2
+                x0 = (left + right) / 2 + (rng.random() - 0.5) * 0.3 * side - size / 2
+                a, b, c, d = max(0, int(y)), min(h, int(y + size)), max(0, int(x0)), min(w, int(x0 + size))
+                crops.append(F.interpolate(photo[..., a:b, c:d], size=(own, own), mode="area"))
+                places.append((a, b, c, d))
+            (self.net.rnet if stage == 1 else self.net.onet)((torch.cat(crops) - 127.5) * 0.0078125)
+            for lean, (a, b, c, d) in zip(self._raw, places):
+                spot = torch.zeros(rows, cols, dtype=torch.bool)
+                spot[a // 8 : math.ceil(b / 8), c // 8 : math.ceil(d / 8)] = True
+                painted.append(torch.where(spot, lean, nothing))
+        return [(8, torch.stack(painted)[None] if painted else x.new_full((1, 1, rows, cols), nothing))], (h, w), (0, 0)
+
 
 class Blaze(FaceFinder):
-    name, file = "blaze", FOLDER / "blaze_face_short_range.tflite"
+    name, file, open = "blaze", FOLDER / "blaze_face_short_range.tflite", None
     sizes = (USUAL,)  # Google's program shrinks everything to 128 x 128 itself
 
     def __init__(self, threads=0):
@@ -277,6 +394,21 @@ class Blaze(FaceFinder):
             found.append([box.origin_x, box.origin_y, box.origin_x + box.width, box.origin_y + box.height, face.categories[0].score, *points])
         return np.array(found, np.float64).reshape(-1, 15)
 
+    def maps(self, x, face, rng):
+        if self.open is None:
+            self.open = Lite.read(self.file)
+        own = self.open.file.shapes[self.open.file.inputs[0]][1]
+        h, w = x.shape[-2:]
+        scale = own / max(h, w)
+        high, wide = max(1, round(h * scale)), max(1, round(w * scale))
+        top, left = (own - high) // 2, (own - wide) // 2
+        small = F.interpolate(x, size=(high, wide), mode="bilinear", align_corners=False)  # two neighbours each way, no averaging
+        frame = F.pad(small, (left, own - wide - left, top, own - high - top))  # the rest is black
+        answers = self.open((frame * 2.0 - 1.0).permute(0, 2, 3, 1))
+        lean = next(a for a in answers if a.shape[-1] == 1).reshape(-1)
+        near, far = lean[: (own // 8) ** 2 * 2].reshape(own // 8, own // 8, 2), lean[(own // 8) ** 2 * 2 :].reshape(own // 16, own // 16, 6)
+        return [(8, near.amax(-1)[None, None]), (16, far.amax(-1)[None, None])], (high, wide), (top, left)
+
     def close(self):
         self.net.close()
 
@@ -289,10 +421,9 @@ def here():
     return [name for name, kind in KINDS.items() if kind.file.is_file()]
 
 
-class FaceEye(TorchFinder):
-    """A face finder in the shape the faint noise layer practises on (finder_pass.practise): one map of raw
-    scores, above 0 = "a face, here". Of all the places and sizes a finder looks at, the surest one counts for each spot.
-    Give the outline of the FACE as the person's outline."""
+class FaceEye(nn.Module):
+    """A face finder in the shape the faint noise layer practises on (finder_pass.practise): a stack of maps of raw
+    scores (one for every size it looks for), above 0 = "a face, here". Give the outline of the FACE as the person's outline."""
 
     prompted = tapped = False
     any_size = False
@@ -300,12 +431,13 @@ class FaceEye(TorchFinder):
     side = USUAL
 
     def __init__(self, finder, seed=0):
-        nn.Module.__init__(self)
+        super().__init__()
         self.finder, self.name, self.rng = finder, finder.name, np.random.default_rng(seed)
+        self.outline = None  # the face's outline in the look, given before every score
 
     def shrink(self, photo):
         """Shrunk the ways tools do it: mostly to the usual size, in half of the looks without averaging."""
-        longest = USUAL if self.rng.random() < 0.5 else int(self.rng.integers(5, 33)) * 32
+        longest = USUAL if self.rng.random() < 0.5 else min(self.finder.largest, int(self.rng.integers(5, 33)) * 32)
         h, w = photo.shape[-2:]
         scale = longest / max(h, w)
         size = max(32, int(h * scale)), max(32, int(w * scale))
@@ -315,22 +447,31 @@ class FaceEye(TorchFinder):
         return self.score_at(self.shrink(photo))
 
     def score_at(self, small):
-        h, w = small.shape[-2:]
-        maps = []  # (step in pixels, one score per place)
-        if isinstance(self.finder, Retina):
-            lean, start = self.finder.raw(small)[0], 0
-            for step, sides in zip(self.finder.steps, self.finder.boxes):
-                rows, cols = math.ceil(h / step), math.ceil(w / step)
-                maps.append((step, lean[start : start + rows * cols * len(sides)].reshape(rows, cols, len(sides)).amax(-1)[None, None]))
-                start += rows * cols * len(sides)
-        else:
-            maps = [(step, lean[:, None]) for step, lean, _ in self.finder.raw(small)[1:]]  # (its finest layer looks for faces of 16 pixels)
+        face = F.interpolate(self.outline, size=small.shape[-2:], mode="area")
+        maps, (h, w), (top, left) = self.finder.maps(small, face, self.rng)
         finest, first = maps[0]
-        high, wide = min(first.shape[-2], math.ceil(h / finest)), min(first.shape[-1], math.ceil(w / finest))
+        high, wide = min(first.shape[-2], math.ceil((top + h) / finest)), min(first.shape[-1], math.ceil((left + w) / finest))
         # place (0, 0) of every map lies in the same corner; the coarse maps may reach further than the picture
         same = [m.repeat_interleave(step // finest, 2).repeat_interleave(step // finest, 3)[..., :high, :wide] for step, m in maps]
         same = [F.pad(m, (0, wide - m.shape[-1], 0, high - m.shape[-2]), value=-20.0) for m in same]
-        return torch.cat(same, 1).amax(1, keepdim=True)
+        # the face in the same cells (they may end before the picture does, or reach over its edge)
+        face = F.pad(F.interpolate(self.outline, size=(h, w), mode="area"), (left, max(0, wide * finest - left - w), top, max(0, high * finest - top - h)))
+        self.face = F.avg_pool2d(face[..., : high * finest, : wide * finest], finest)
+        return torch.cat(same, 1)
+
+    def on_face(self, score):
+        """The raw scores of all places on the face, surest first. (A coarse place covers several of the finest cells,
+        with the very same number: it is listed once.)"""
+        on = score[0][:, self.face[0, 0] > 0.5].reshape(-1).sort(descending=True).values
+        return on[torch.cat([torch.ones(1, dtype=torch.bool), on[1:] < on[:-1]])] if len(on) > 1 else on
+
+    def against(self, score):
+        """(what the noise has to bring down to 0, is the face still found?). One place that says yes is enough for a
+        finder, so its surest places on the face count, however few they are, and the surest ones most."""
+        surest = self.on_face(score)[:SUREST]
+        if not len(surest):
+            return score.sum() * 0.0, 0.0
+        return F.relu(surest + SURE).square().mean(), float(surest[0] > 0)
 
 
 def eyes(names, seed=0):
