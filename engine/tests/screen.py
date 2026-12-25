@@ -27,6 +27,7 @@ sys.path.insert(0, str(ENGINE / "tests"))
 import run_real as R  # noqa: E402
 from cloak.engine import Cloaker, Config  # noqa: E402
 from cloak.real import hard  # noqa: E402
+from cloak.real.u2netp import InTurn  # noqa: E402
 from cloak.removers import CHECKS, EXAM  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 from cloak.transforms import EDITS as T_EDITS  # noqa: E402
@@ -102,6 +103,7 @@ ZONES = EXTRA_ARGS.get("zones", "")  # a parts map (tests/parts.py): the shield 
 if FACEASKS and not ZONES:
     raise SystemExit("faceasks=1 does nothing without a parts map: give zones= as well")
 FINDERS = [n for n in EXTRA_ARGS.get("finders", "").split(",") if n]  # several finders, handed out to the practised AIs in turn: finders=u2netp,u2net,isnet (or u2net_h ..., see cloak/real/hard.py)
+ROTATE = switch("rotate")  # with finders=: every practised AI asks all of them in turn, one per look, so there may be more finders than AIs
 FINDER = bool(FINDERS) or switch("finder")  # also practise on the "main subject" finder, which a sticker button asks first (off: only pointing at you is practised)
 HAIR = float(EXTRA_ARGS.get("hair", -1.0))  # with zones=: the most the noise may change your hair, in steps (below 0 = no limit of its own)
 HAIRLIFT = float(EXTRA_ARGS.get("hairlift", -1.0))  # with zones=: the noise may lighten a hair pixel by at most this share of its own brightness (darkening stays free); below 0 = off
@@ -156,8 +158,8 @@ if any(n not in teachers for n in TEAM):
 img = R.load_photo(R.SAMPLES / R.PHOTOS[PHOTO])
 ref = R.consensus(img, [sams[n] for n in R.REFEREES], finder)
 students = [teachers[n] for n in TEAM]
-if len(FINDERS) > len(TEAM):
-    raise SystemExit(f"{len(FINDERS)} finders for {len(TEAM)} practised AIs: each AI takes one, the last ones would never be practised on")
+if len(FINDERS) > len(TEAM) and not ROTATE:
+    raise SystemExit(f"{len(FINDERS)} finders for {len(TEAM)} practised AIs: each AI takes one, the last ones would never be practised on (rotate=1 lets them take turns)")
 finder_crew = hard.finder_team(FINDERS)
 if any(f.tapped for f in finder_crew):
     raise SystemExit("a tap-to-cut model cannot stand in for the finder here; it belongs in the finder layer (finder_layer.py)")
@@ -210,7 +212,7 @@ for student in students:
     if not FINDER:
         student.finder = None  # only "someone points at you" is practised
     elif FINDERS:
-        student.finder = finder_crew[students.index(student) % len(finder_crew)]
+        student.finder = InTurn(finder_crew, students.index(student)) if ROTATE else finder_crew[students.index(student) % len(finder_crew)]
     student.feature_weight = PICTURE
     student.picture_on_you = YOUPICTURE
     student.middle_clicks = MIDDLE
@@ -316,7 +318,7 @@ show(f"PROTECTED, level {LEVEL}: PSNR {psnr:.1f} dB, SSIM {ssim:.3f}, average ch
     "views": None if RANDOM else VIEWS, "view_share": None if RANDOM else VIEW_SHARE, "picture": None if RANDOM else PICTURE,
     "finest": FINEST, "pna": None if RANDOM else PNA, "chroma": CHROMA, "focus": FOCUS, "random": RANDOM, "match": MATCH,
     "decay": None if RANDOM else DECAY, "skip": None if RANDOM else SKIP, "smooth": None if RANDOM else SMOOTH, "ghost": None if RANDOM else GHOST, "counter": None if RANDOM else COUNTER, "seed": SEED,
-    "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM, "finders practised": [] if RANDOM or not FINDER else hard.plain_names(FINDERS) if FINDERS else ["u2netp"],
+    "edits": None if RANDOM else list(PRACTICE_EDITS), "alone": None if RANDOM else ALONE, "highpass": HIGHPASS, "photo": PHOTO + 1, "file": R.PHOTOS[PHOTO], "busy": BUSY, "clicks": "app" if MIDDLE else "random", "band": BAND, "lr": LR, "blotch": BLOTCH, "edges": EDGES, "cap": CAP, "soften": SOFTEN, "dark": DARK, "bandtex": BANDTEX, "yardstick": YARDSTICK, "person": PERSON, "eye": EYE, "wall": WALL, "blue": BLUE, "settle": SETTLE, "shift": SHIFT, "lone": LONE, "skin": SKIN, "skinshift": SKINSHIFT, "shiftmatch": SHIFTMATCH, "texture": TEXTURE, "organic": ORGANIC, "base": list(BASE), "shade": SHADE, "skintexture": SKINTEXTURE, "cloud": CLOUD, "seam": SEAM, "youpicture": YOUPICTURE, "face": FACE, "body": BODY, "zones": ZONES, "asks": ASKS, "hair": HAIR, "hairlight": HAIRLIGHT, "hairlift": HAIRLIFT, "hairchroma": HAIRCHROMA, "face questions practised": bool(FACEASKS) and not RANDOM, "face goal": FACEGOAL if FACEASKS else "", "finder practised": bool(FINDER) and not RANDOM, "finders take turns": ROTATE and not RANDOM, "finders practised": [] if RANDOM or not FINDER else hard.plain_names(FINDERS) if FINDERS else ["u2netp"],
     "shift_size": cloaker.shift_size(), "before": before, "after": after, "pointed": seen, "pointed at the face": face_seen,
 }))
 print(f"done in {time.time() - t0:.0f}s", flush=True)

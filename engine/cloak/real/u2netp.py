@@ -5,6 +5,8 @@ github.com/xuebinqin/U-2-Net.
 """
 from __future__ import annotations
 
+import numpy as np
+import torch.nn as nn
 import torch.nn.functional as F
 
 from ..surrogates import Segmenter
@@ -73,6 +75,26 @@ class Finder(Segmenter):
         score = F.interpolate(score, size=(h, w), mode="bilinear", align_corners=False)
         # back onto the square canvas; the padding reads as "no"
         return F.pad(score, (0, x.shape[-1] - w, 0, x.shape[-2] - h), value=-14.0)
+
+    def features(self, x):
+        return []
+
+
+class InTurn(Segmenter):
+    """Several finders behind one name: every look goes to the next one, each once per round, in a new order every round."""
+
+    name = "in turn"
+    prompted = False
+
+    def __init__(self, finders, seed=0):
+        super().__init__()
+        self.finders = nn.ModuleList(finders)
+        self.rng, self.waiting = np.random.default_rng(seed), []
+
+    def logits(self, x, points=None, box=None):
+        if not self.waiting:
+            self.waiting = [int(i) for i in self.rng.permutation(len(self.finders))]
+        return self.finders[self.waiting.pop()].logits(x)
 
     def features(self, x):
         return []

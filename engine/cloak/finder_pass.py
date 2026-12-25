@@ -23,7 +23,9 @@ other input sizes, two looks per step (400 steps), and lets the noise be stronge
 sample photo 1 the finder then still made a good outline after 4 of 33 edits instead of 12.
 
 A list of finders (cloak/real/more_finders.py, people.py) makes every look go through one of them,
-drawn at random, so the noise cannot lean on one model's own weak spots.
+drawn at random, so the noise cannot lean on one model's own weak spots. With `even=True` every look
+pushes equally hard, whatever scale its finder scores on, and finders that still see much of the
+person are drawn more often than those that have long lost sight of it.
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ PLAIN_LOOKS = 0.3  # share of the practice looks at the picture as it is; the re
 # other sizes a finder may be fed, by its own size: (from, up to but not including, unit)
 SIZES = {320: (7, 18, 32), 520: (10, 21, 32), 1024: (10, 17, 64)}
 RIM = 8  # pixels round the person that keep the full limit
+SPARE = 0.2  # even=True: what a finder that sees nothing of the person any more still counts when the next one is drawn
 SURE = 2.0  # the finder's raw score on the person is pushed below minus this (a 12% "yes")
 # with reframe=True: the shares of looks as it is / only uploaded / moved (6 in 10 of those uploaded as well),
 # and of looks shrunk for the finder another way than its own
@@ -154,7 +157,7 @@ def _tap_on(mask, rng):
 
 
 def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, free=None, seed=0, progress=None, canvas=1024, lr=0.1,
-             reframe=False, busiest=None, looks=1):
+             reframe=False, busiest=None, looks=1, even=False):
     """`picture` with the finder layer added (uint8, same size).
 
     original  the untouched photo (uint8, H x W x 3): what hides noise is judged on it
@@ -167,6 +170,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
     reframe   also practise on crops, mirrors, turns, borders and other input sizes
     busiest   the limit where the person is busiest (None: `limit` everywhere on the person)
     looks     looks averaged in every step
+    even      every look pushes equally hard; finders that still see the person come up more often
     progress  called as progress(step, steps) after every step
     """
     if original.shape != picture.shape or original.shape[:2] != you.shape:
@@ -184,13 +188,22 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
     rng = np.random.default_rng(seed)
     raw = torch.zeros((1, 1, *size), requires_grad=True)
     opt = torch.optim.Adam([raw], lr=lr)
+    left = np.ones(len(finders))  # the share of the person each finder saw in its latest looks
     for step in range(1, steps + 1):
         opt.zero_grad()
         now = (base + torch.tanh(raw) * room).clamp(0, 1)
-        loss = 0.0
+        loss, pull = 0.0, torch.zeros_like(raw)
         for _ in range(looks):
+            if even:
+                now = (base + torch.tanh(raw) * room).clamp(0, 1)
             look, who, shrink = now, mask, None
-            eye = finders[0] if len(finders) == 1 else finders[int(rng.integers(0, len(finders)))]
+            if len(finders) == 1:
+                which = 0
+            elif even:
+                which = int(rng.choice(len(finders), p=(left + SPARE) / (left + SPARE).sum()))
+            else:
+                which = int(rng.integers(0, len(finders)))
+            eye = finders[which]
             roll = rng.random()
             if not reframe:
                 uploaded = roll >= PLAIN_LOOKS
@@ -207,8 +220,17 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
                 eye.tap = _tap_on(who, rng)
             score = eye.score(look) if shrink is None else eye.score_at(shrink(look))
             seen = F.interpolate(who, size=score.shape[-2:], mode="area")
-            loss = loss + (F.relu(score + SURE) * seen).sum() / (seen.sum() + 1.0) / looks
-        loss.backward()
+            part = (F.relu(score + SURE) * seen).sum() / (seen.sum() + 1.0)
+            if even:
+                way = torch.autograd.grad(part, raw)[0]
+                pull += way / (way.abs().mean() + 1e-20) * min(1.0, float(part)) / looks  # (the last bit of the way is taken gently)
+                left[which] += 0.2 * (float(((score > 0) * seen).sum() / (seen.sum() + 1.0)) - left[which])
+            else:
+                loss = loss + part / looks
+        if even:
+            raw.grad = pull
+        else:
+            loss.backward()
         opt.step()
         if progress is not None:
             progress(step, steps)

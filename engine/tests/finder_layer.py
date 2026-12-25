@@ -132,6 +132,8 @@ def main():
     more = {}
     if EXTRA.get("reframe", "0") == "1":
         more = dict(reframe=True, busiest=float(EXTRA.get("busiest", 8)), looks=int(EXTRA.get("looks", 2)))
+    if EXTRA.get("even", "0") == "1":  # several finders: equal pushes, and more turns for those that still see the person
+        more["even"] = True
     names = EXTRA.get("team", "u2netp").split(",")
     out = finder_pass.practise(img, base, you, finder if names == ["u2netp"] else team(names), steps=steps, limit=limit, plain=plain, free=free, seed=int(EXTRA.get("seed", 0)), progress=progress, **more)
     OUT.parent.mkdir(parents=True, exist_ok=True)

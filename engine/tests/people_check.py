@@ -1,6 +1,7 @@
 """Can faint noise be practised on the finders of PEOPLE, and which other AIs does it carry over to?
 
     python people_check.py <out folder> [photo=2] [teams=g_selfie;lraspp;u2netp,u2net,isnet;all] [steps=80] [limit=4] [threads=4]
+                           [plain=limit/2] [even=1] [reframe=1 busiest=8 looks=2]
 
 First every finder of people whose file is here (cloak/real/people.py) looks at the untouched photo:
 does it find the person, and how long does one practice look take? Then each team (teams are split
@@ -97,11 +98,14 @@ def first_look(name, x, real, valid):
 def main():
     extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
     places = [a for a in sys.argv[1:] if "=" not in a]
-    if len(places) != 1 or set(extra) - {"photo", "teams", "steps", "limit", "threads"}:
+    if len(places) != 1 or set(extra) - {"photo", "teams", "steps", "limit", "threads", "plain", "even", "reframe", "busiest", "looks"}:
         raise SystemExit(__doc__)
     out, photo = Path(places[0]), int(extra.get("photo", 2))
     out.mkdir(parents=True, exist_ok=True)
     threads, steps, limit = int(extra.get("threads", 4)), int(extra.get("steps", 80)), float(extra.get("limit", 4))
+    more = dict(plain=float(extra.get("plain", limit / 2)), even=extra.get("even") == "1", looks=int(extra.get("looks", 1)))
+    if extra.get("reframe") == "1":
+        more.update(reframe=True, busiest=float(extra.get("busiest", 8)))
     torch.set_num_threads(threads)
     img = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
     x, _, valid = shown(img, np.ones(img.shape[:2], bool), "nothing")
@@ -138,14 +142,14 @@ def main():
             continue
         begin = time.time()
         crew = finder_team(names)
-        picture = finder_pass.practise(img, img, you, crew if len(crew) > 1 else crew[0], steps=steps * len(crew), limit=limit, plain=limit / 2)
+        picture = finder_pass.practise(img, img, you, crew if len(crew) > 1 else crew[0], steps=steps * len(crew), limit=limit, **more)
         spent = time.time() - begin
         Image.fromarray(picture).save(out / f"photo{photo}_{team.replace(',', '+')}.png")
         table[team] = ask(eyes, picture, you)
         cells = "  ".join(f"{n}{'*' if n in names else ''} {100 * np.mean(v):.0f}" for n, v in table[team].items() if n in good)
         gap = np.abs(picture.astype(int) - img.astype(int)).max(2).mean()
         print(f"{team} ({spent:.0f}s, average change {gap:.2f}):\n        {cells}", flush=True)
-        (out / f"photo{photo}.json").write_text(json.dumps(dict(photo=photo, steps=steps, limit=limit, travels=TRAVELS, table=table, usable=usable, trouble=trouble)))
+        (out / f"photo{photo}.json").write_text(json.dumps(dict(photo=photo, steps=steps, limit=limit, how=more, travels=TRAVELS, table=table, usable=usable, trouble=trouble)))
     print("\nall of them run" if not trouble else f"\nTROUBLE: {trouble}", flush=True)
     sys.exit(1 if trouble else 0)
 
