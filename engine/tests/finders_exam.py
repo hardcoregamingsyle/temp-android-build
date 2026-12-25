@@ -124,7 +124,7 @@ def main():
         img = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
         you = outline(photo, img, run.parent)
         if cutter is None and (can_tap or set(names) & set(PHONE_FINDERS)):  # Google's: set up on the first untouched photo
-            x, real, *_ = edit(img, "nothing", None, you, None, R.TEST_SIZE, R.DEVICE)
+            x, real, *_ = edit(img, "nothing", R.BATTERY["nothing"], you, None, R.TEST_SIZE, R.DEVICE)
             for name in [n for n in names if n in PHONE_FINDERS]:
                 google = PhoneFinder(name, x, real)
                 eyes[name] = google.answer

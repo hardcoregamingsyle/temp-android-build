@@ -259,6 +259,11 @@ def choose_photo(name, api):
         if look(file) is None:  # not among the recent ones: go through the folders
             wait("^Show roots$").tap()
             wait("^Downloads?$").tap()
+            time.sleep(2)
+            names = look("^List view$")  # it starts with bare pictures, without their names
+            if names:
+                names.tap()
+                time.sleep(1)
             shot("picker_folder")
         wait(file, seconds=60).tap()
         return
