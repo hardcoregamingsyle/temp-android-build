@@ -122,6 +122,17 @@ class RepVitSam(MobileSam):
 FAR = (SamVitL, Sam2Large, RepVitSam)
 
 
+class Sam2Small(Sam2BasePlus):
+    name = "sam2_small"
+    config = "configs/sam2.1/sam2.1_hiera_s.yaml"
+    file = WEIGHTS / "meta" / "sam2.1_hiera_small.pt"
+
+
+# SAM 2.1 in every size its makers published. Meta says its Edits app cuts people out with SAM 2.1
+# (ai.meta.com, 1 May 2025) but not in which size.
+META = (Sam2Tiny, Sam2Small, Sam2BasePlus, Sam2Large)
+
+
 IMAGENET = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 HALF = ((0.5, 0.5, 0.5), (1.0, 1.0, 1.0))
 EVEN = ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))

@@ -28,7 +28,9 @@ Files written before the biggest piece was read ("reading" below 2) are judged a
     python rejudge.py <run folder> [...] [threads=2] [travels=nothing,app upload,...]
 
 panel=far asks the far panel instead (cloak/real/judges.py: three AIs nothing is ever
-practised on) and writes judged_far.json.
+practised on, unless a run names one of them) and writes judged_far.json. panel=meta asks
+SAM 2.1 in all four sizes, the AI Meta names for the cut-outs of its Edits app, and writes
+judged_meta.json.
 travels= judges only those travels (a quick look; the unprotected photo is always
 judged on all of them, so any subset can be compared).
 
@@ -54,11 +56,12 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
-from cloak.real.judges import FAR  # noqa: E402
+from cloak.real.judges import FAR, META  # noqa: E402
 from cloak.verify import edit, pieces_of, predict, predict_all, verdict  # noqa: E402
 
 TRAVELS = list(R.EDITS) + ["crop 15%", "tight crop", "very tight crop", "third size", "jpeg 30", "repost"]
 FINDER = "finder alone"
+PANELS = {"far": FAR, "meta": META}
 READING = 2  # how the stored matches are read (2: strict also reads each offer's biggest piece)
 
 
@@ -124,11 +127,11 @@ def main():
     extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
     if not runs:
         raise SystemExit(__doc__)
-    if set(extra) - {"threads", "travels", "panel"} or extra.get("panel", "far") != "far":
+    if set(extra) - {"threads", "travels", "panel"} or extra.get("panel", "far") not in PANELS:
         raise SystemExit(__doc__)
-    far = "panel" in extra
-    if far and not all(cls.available() for cls in FAR):
-        raise SystemExit("the far panel's weights are not all here")
+    panel = PANELS.get(extra.get("panel"))
+    if panel and not all(cls.file.is_file() for cls in panel):
+        raise SystemExit(f"the {extra['panel']} panel's weights are not all here")
     travels = [t.strip() for t in extra["travels"].split(",")] if "travels" in extra else TRAVELS
     if set(travels) - set(TRAVELS):
         raise SystemExit("travels are: " + ", ".join(TRAVELS))
@@ -136,9 +139,9 @@ def main():
     torch.manual_seed(0)
     t0 = time.time()
     finder = R.Finder()
-    sams = {name: cls(finder=finder) for name, cls in R.MODELS.items() if not far or name in R.REFEREES}
-    judges = {cls.name: cls(finder=finder) for cls in FAR} if far else sams
-    mark, refs, complete = "_far" if far else "", {}, set()
+    sams = {name: cls(finder=finder) for name, cls in R.MODELS.items() if not panel or name in R.REFEREES}
+    judges = {cls.name: sams.get(cls.name) or cls(finder=finder) for cls in panel} if panel else sams
+    mark, refs, complete = f"_{extra['panel']}" if panel else "", {}, set()
     for run in runs:
         done = json.loads((run / "results.json").read_text())
         photo = int(done.get("photo", 1))

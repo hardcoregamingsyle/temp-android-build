@@ -8,7 +8,8 @@ the noise never met. Columns: the six cut-out AIs (clicks, taps, boxes after 16 
 AIs it met and all it never met, the sticker button, the face-less "main subject" finders it never
 met (33 travels, the hardest reading), Google's tap-to-cut (never met by any recipe), and, if it
 was asked (rejudge.py panel=far), the far panel: three AIs nothing is ever practised on ("!" = not
-asked about every photo or every travel of that line).
+asked about every photo or every travel of that line), and (panel=meta) SAM 2.1 in all four sizes,
+the AI Meta names for the cut-outs of its Edits app.
 Lower is better protection everywhere. "of" is how many stickers that number stands on.
 """
 from __future__ import annotations
@@ -27,6 +28,7 @@ from tally_runs import POINTED, pairs, unpaired  # noqa: E402
 
 AIS = ("mobilesam", "efficientsam", "sam2", "efficientvit", "sam_vit_b", "sam2_base")
 FAR = ("sam_vit_l", "sam2_large", "repvit_sam")
+META = {"sam2": "2.1 tiny", "sam2_small": "2.1 small", "sam2_base": "2.1 base", "sam2_large": "2.1 large"}
 
 
 def counts(folder, run, bar):
@@ -36,20 +38,24 @@ def counts(folder, run, bar):
     photo, met = done["photo"], done["practised"]
     before, _ = baseline(folder / f"_judged_unprotected_photo{photo}.json")
     count = defaultdict(lambda: [0, 0])
-    asked, far = [(before, done["rows"], "never met", "button")], None
-    if (run / "judged_far.json").exists():
-        old, _ = baseline(folder / f"_judged_far_unprotected_photo{photo}.json")
-        answers = json.loads((run / "judged_far.json").read_text())
-        asked.append((old, answers["rows"], "far panel", "far button"))
-        far = answers.get("travels") == done.get("travels")
-    for old, rows, group, button in asked:
+    asked, far = [(before, done["rows"], "never met", "button", {})], None
+    for panel, columns in (("far", {}), ("meta", META)):
+        if (run / f"judged_{panel}.json").exists():
+            old, _ = baseline(folder / f"_judged_{panel}_unprotected_photo{photo}.json")
+            answers = json.loads((run / f"judged_{panel}.json").read_text())
+            asked.append((old, answers["rows"], f"{panel} panel", f"{panel} button", columns))
+            if panel == "far":
+                far = answers.get("travels") == done.get("travels")
+    for old, rows, group, button, columns in asked:
         gone = unpaired(old, rows)
         if gone:
             print(f"{run.name}: NOT COUNTED, the untouched photo's answers are missing: {', '.join(sorted(gone))}")
         for (_, model, mode), b, a in pairs(old, rows):
             if b[RATED] < bar:
                 continue
-            names = (model, "met" if model in met else group) if mode in POINTED else (button,) if mode == "button" else ()
+            # the meta panel has columns of its own: two of its AIs are asked by the usual exam as well
+            who = "met" if model in met and not columns else group
+            names = (columns.get(model, model), who) if mode in POINTED else (button,) if mode == "button" else ()
             for name in names:
                 count[name][1] += 1
                 count[name][0] += a[RATED] >= bar
@@ -94,13 +100,16 @@ def main():
     columns = [*AIS, "met", "never met", "button", "finders met", "finders related", "finders never met", "google tap"]
     if any("far panel" in line["count"] for line in lines.values()):
         columns += [*FAR, "far panel", "far button"]
+    if any("meta panel" in line["count"] for line in lines.values()):
+        columns += [*META.values(), "meta panel", "meta button"]
+    ais = {**{name: name for name in (*AIS, *FAR)}, **{column: name for name, column in META.items()}}
     print(f"good stickers still made, in 100 (match {bar:g} or better; * = never met, ~ = same makers as one that was practised on)")
     print(f"{'recipe and layer':22s} {'photos':12s} {'dB':>5s} " + " ".join(f"{c.replace('finders', 'find.')[:12]:>12s}" for c in columns))
     for name, line in lines.items():
         cells = []
         for c in columns:
             a, b = line["count"].get(c, (0, 0))
-            star = line["tap"] if c == "google tap" else "*" if c in (*AIS, *FAR) and c not in line["met"] else ""
+            star = line["tap"] if c == "google tap" else "*" if c in ais and ais[c] not in line["met"] else ""
             gap = "!" if (c in FAR or c.startswith("far ")) and not all(line["far"]) else ""
             cells.append(f"{gap}{star}{100 * a / b:.0f} of {b}" if b else "-")
         print(f"{name:22s} {','.join(map(str, sorted(line['photos']))):12s} {sum(line['db']) / len(line['db']):5.1f} " + " ".join(f"{c:>12s}" for c in cells))

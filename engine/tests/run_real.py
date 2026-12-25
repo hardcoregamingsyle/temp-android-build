@@ -40,7 +40,7 @@ from cloak.engine import Cloaker, Config, to_canvas  # noqa: E402
 from cloak.real.base import CODE  # noqa: E402
 from cloak.real.efficient_sam import EfficientSam  # noqa: E402
 from cloak.real.efficientvit_sam import EfficientVitSam  # noqa: E402
-from cloak.real.judges import Sam2BasePlus, SamVitB  # noqa: E402
+from cloak.real.judges import FAR, META, Sam2BasePlus, SamVitB  # noqa: E402
 from cloak.real.mobile_sam import MobileSam  # noqa: E402
 from cloak.real.sam2_tiny import Sam2Tiny  # noqa: E402
 from cloak.real.squeeze_sam import SqueezeSam  # noqa: E402
@@ -67,6 +67,7 @@ if SqueezeSam.available():  # the Instagram-style model, only once its weights f
 for _bigger in (SamVitB, Sam2BasePlus):  # two bigger relatives, only once their weights files are there
     if _bigger.available():
         MODELS[_bigger.name] = _bigger
+EXTRA = {cls.name: cls for cls in (*FAR, *META) if cls.name not in MODELS}  # judges of the two panels in rejudge.py; practised on only when a run names them (with_extra)
 TEAM = ["mobilesam", "efficientvit"]  # practised on (--team changes it); the rest are never touched
 # How the photo travels before the sticker is made. These use real image software
 # (Pillow, OpenCV), not the maths the noise practised on.
@@ -93,6 +94,13 @@ DEVICE = "cpu"  # --device changes it: "cuda:0" / "cuda:1" on a graphics card
 def kept(rows):
     """How many tries did NOT end with you (or the whole photo) as the sticker."""
     return sum(r[3] not in ("got you", "whole photo") for r in rows)
+
+
+def with_extra(names):
+    """Adds those of `names` to MODELS that are otherwise only judges, if their weights are here."""
+    for name in names:
+        if name in EXTRA and EXTRA[name].available():
+            MODELS[name] = EXTRA[name]
 
 
 def load_photo(path, longest=1024):

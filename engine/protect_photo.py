@@ -76,9 +76,12 @@ def recipe(level: str, zones: str = "", steps: int = STEPS):
         raise Refused(f"There is no level called {level}.")
     if level != "strong" and not zones:
         raise Refused("This level needs the body-parts model, and it is not on the laptop yet.")
+    # Hair next to an untouched face draws the eye: there the noise lightens a hair pixel by a quarter of
+    # its own brightness at most and leaves its colour alone (no pale, purple or green patches).
+    hair = dict(hair_lift=0.25, hair_chroma=0.0)
     shield = {
-        "clean": dict(zones=zones, skin=0.0),  # face and bare skin untouched
-        "balanced": dict(zones=zones, skin=0.0, body=32.0),  # face untouched, bare skin as free as the rest
+        "clean": dict(zones=zones, skin=0.0, **hair),  # face and bare skin untouched
+        "balanced": dict(zones=zones, skin=0.0, body=32.0, **hair),  # face untouched, bare skin as free as the rest
         "strong": dict(),
     }[level]
     return Config(

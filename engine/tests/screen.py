@@ -160,6 +160,7 @@ EXTRA = {"half size": CHECKS["half size"], "screenshot": CHECKS["screenshot"]}  
 
 t0 = time.time()
 finder = R.Finder()
+R.with_extra(PRACTISED)
 sams = {name: cls(finder=finder) for name, cls in R.MODELS.items()}
 teachers = {**sams, **{name: cls(finder=finder) for name, cls in hard.here().items() if name in TEAM}}
 if any(n not in teachers for n in TEAM):

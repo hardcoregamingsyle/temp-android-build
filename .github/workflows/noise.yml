@@ -55,6 +55,16 @@ jobs:
           lookup-only: true
       - if: steps.crowd.outputs.cache-hit != 'true'
         run: python3 -I ci/get_crowd.py models
+      - uses: actions/cache@v6
+        id: far
+        with:
+          path: |
+            models/weights/far
+            models/code/RepViT
+          key: far-${{ hashFiles('ci/get_far.py') }}
+          lookup-only: true
+      - if: steps.far.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_far.py models
 
   untouched:
     needs: models
@@ -102,3 +112,4 @@ jobs:
       untouched_run: ${{ inputs.untouched_run }}
       hard_run: ${{ matrix.job.hard_run || '' }}
       hard_set: ${{ matrix.job.hard_set || '' }}
+      panels: ${{ matrix.job.panels || '' }}

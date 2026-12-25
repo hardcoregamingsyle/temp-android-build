@@ -15,6 +15,8 @@ on:
       # number of the harden run, and the name (or pattern) of its results, that hold the toughened AIs of the team
       hard_run: {type: string, default: ''}
       hard_set: {type: string, default: ''}
+      # further AIs to ask at the end: "far", "meta" or "far meta" (see ci/panels.sh)
+      panels: {type: string, default: ''}
 
 jobs:
   practise:
@@ -40,6 +42,15 @@ jobs:
       - name: Put them in place
         if: inputs.hard_run != ''
         run: bash ci/hard.sh
+      - name: The big AIs, when the team names one
+        if: contains(inputs.team, 'sam2_large') || contains(inputs.team, 'sam_vit_l') || contains(inputs.team, 'repvit_sam')
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            models/weights/far
+            models/code/RepViT
+          key: far-${{ hashFiles('ci/get_far.py') }}
+          fail-on-cache-miss: true
       - name: Practise
         run: bash ci/practise.sh
         env:
@@ -110,4 +121,44 @@ jobs:
         with:
           name: judged-${{ inputs.name }}_${{ matrix.version.turn }}
           path: results/real/
+          retention-days: 5
+
+  panels:
+    needs: judge
+    if: ${{ !cancelled() && inputs.panels != '' && needs.judge.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - name: The big AIs
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            models/weights/far
+            models/code/RepViT
+          key: far-${{ hashFiles('ci/get_far.py') }}
+          fail-on-cache-miss: true
+      - name: The one file without a published checksum is still the one first seen
+        run: echo "1fd2867cf669e6d89b1c91d0eb883d83ef4bcc590143dd2ca35e2705b21a4f2f  models/weights/far/repvit_sam.pt" | sha256sum -c
+      - name: The size of SAM 2.1 that is only a judge
+        if: contains(inputs.panels, 'meta')
+        run: python3 -I ci/get_meta.py models
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: judged-${{ inputs.name }}_*
+          path: results/real
+          merge-multiple: true
+      - name: Ask the panels
+        run: bash ci/panels.sh
+        env:
+          PHOTO: ${{ inputs.photo }}
+          PANELS: ${{ inputs.panels }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: panels-${{ inputs.name }}
+          path: out/
           retention-days: 5
