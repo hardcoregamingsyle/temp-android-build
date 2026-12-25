@@ -23,7 +23,7 @@ The work has two parts. First the cut-out AIs (the ones that cut round whatever
 is tapped or boxed): three of them are practised on in turn. Then a second, very
 faint layer against the "main subject" finder behind an automatic sticker button
 (cloak/finder_pass.py), which the first part leaves untouched. How good that layer
-is depends on how many such finders' files are on the laptop (FINDER_TEAM below).
+is depends on how many such finders' files are on the laptop (LAYERS below).
 
 The recipe is the bench's (tests/screen.py, tests/finder_layer.py):
 tests/recipe_check.py compares the settings one by one, so that what was measured
@@ -49,13 +49,18 @@ PRACTICE = dict(finder=False, picture=0.0, picture_on_you=False, app_clicks=Fals
                 face_goal="hide", pay_no_attention=False, decay=1.0, skip=1.0)
 # The finder layer (cloak/finder_pass.py), as tests/finder_layer.py measured it: no pixel moved by more
 # than 2 steps of 255 (up to 8 where the person is busiest and hides it), 1 step on smooth background.
-# It is practised on every finder of FINDER_TEAM; a finder is only fooled when it, or a near copy, was
-# practised on. When one of their files is not on the laptop, the small layer below is used instead.
-FINDER_TEAM = ("u2netp", "u2net", "isnet")
-FINDER_LAYER = dict(steps=400, limit=2.0, plain=1.0, reframe=True, busiest=8.0, looks=2)
-SMALL_TEAM = ("u2netp",)
-SMALL_LAYER = dict(steps=150, limit=2.0, plain=1.0)
-LAYER_TIME = {FINDER_TEAM: 0.75, SMALL_TEAM: 0.05}  # how long the layer takes, as a share of the first part's time (both at their full steps, same machines)
+# A finder is only fooled when it, or a near copy, was practised on, so the best layer meets many kinds.
+# The best first: (the finders it is practised on, its settings, how long it takes as a share of the first
+# part's time, both at their full steps on the same machine). The first one whose finders are all ready on
+# this laptop is used; should it break down, the next.
+FULL = dict(limit=2.0, plain=1.0, reframe=True, busiest=8.0, looks=2)
+LAYERS = (
+    (("g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "ormbg", "u2netp", "u2net", "isnet", "eomt", "tracer", "inspyrenet"),
+     dict(steps=1100, even=True, **FULL), 1.75),
+    (("u2netp", "u2net", "isnet"), dict(steps=400, **FULL), 0.75),
+    (("u2netp",), dict(steps=150, limit=2.0, plain=1.0), 0.05),
+)
+SMALL_LAYER = LAYERS[-1][1]
 FACE_MOST = 1.0  # balanced: the finder layer may still change the face, by one step of 255, which nobody sees
 LONGEST = 4096  # no side of the photo longer than this
 # A photo whose longest side is shorter than this is enlarged to it first. Protected at its own
@@ -104,14 +109,11 @@ def levels_now():
     return list(LEVELS) if ready else ["strong"]
 
 
-def finder_layer_now():
-    """(the finders to practise the last layer on, its settings): the measured layer when all its files are here."""
+def layers_now():
+    """Those of LAYERS this laptop has everything for, the best first."""
     from cloak.real.hard import FINDERS
 
-    files = [getattr(FINDERS[name], "file", None) for name in FINDER_TEAM]
-    if all(file is None or file.is_file() for file in files):
-        return FINDER_TEAM, FINDER_LAYER
-    return SMALL_TEAM, SMALL_LAYER
+    return [layer for layer in LAYERS if all(FINDERS[name].ready() for name in layer[0])] or [LAYERS[-1]]
 
 
 class Progress:
@@ -237,13 +239,15 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
     import run_real as R
     from cloak import finder_pass
     from cloak.engine import Cloaker
+    from cloak.memory import give_back
     from cloak.real.hard import finder_team
 
     tell = tell or (lambda *a, **k: None)
-    names, layer_settings = finder_layer_now()
+    layers = layers_now()
+    names, layer_settings, layer_time = layers[0]
     finder_steps = layer_settings["steps"] if finder_steps is None else finder_steps
     # the layer's time in steps of the first part, and what is left of the progress bar for that first part
-    layer_as_steps = LAYER_TIME.get(tuple(names), 0.75) * STEPS * finder_steps / layer_settings["steps"]
+    layer_as_steps = layer_time * STEPS * finder_steps / layer_settings["steps"]
     main_share = 0.95 * steps / (steps + layer_as_steps) if finder_steps else 0.97
     torch.set_num_threads(threads or max(2, (os.cpu_count() or 4) // 2))
     tell(0.0, "Getting ready", force=True)
@@ -285,6 +289,8 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
     tell(0.02, "Working", force=True)
     cloaker.run(progress=progress)
     out = cloaker.image()
+    cloaker = students = student = None  # the first part's AIs are done: their memory is for the finders now
+    give_back()
     layer = "left out"
     if finder_steps:
         second, reached = time.time(), 0.02 + main_share
@@ -297,13 +303,12 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
 
         tell(0.02 + main_share, "Finishing", force=True)
         free = untouched_parts(level, zones, rgb.shape) if level == "clean" else None
-        ways = [(names, {**layer_settings, "steps": finder_steps})]
-        if names != SMALL_TEAM:  # should the full layer fail (too little memory, a broken file), the small one still can
-            ways.append((SMALL_TEAM, SMALL_LAYER))
+        # should the best layer fail (too little memory, a broken file), a smaller one still can
+        ways = [(names, {**layer_settings, "steps": finder_steps})] + [(team, how) for team, how, _ in layers[1:]]
         for team, how in ways:
             second = time.time()
             try:
-                eyes = finder if team == SMALL_TEAM else finder_team(team)
+                eyes = finder if team == LAYERS[-1][0] else finder_team(team)
                 out = finder_pass.practise(rgb, out, you, eyes, **how, free=free, most=face_ceiling(level, zones, rgb.shape), seed=seed, progress=finishing)
                 layer = f"added, practised on {', '.join(team)}"
                 break
@@ -312,6 +317,8 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
 
                 traceback.print_exc()
                 layer = "failed"
+                eyes = None
+                give_back()
     tell(0.99, "Saving", eta=2, force=True)
     return out, {"person": float(you.mean()), "change": float(np.abs(out.astype(int) - rgb.astype(int)).mean()), "seconds": time.time() - start,
                  "finder_layer": layer}

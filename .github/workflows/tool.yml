@@ -1,0 +1,67 @@
+name: tool
+
+# The app's own noise tool, start to finish, on public sample photos at their own size; then every AI is asked.
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: 'JSON list: [{"name":"tool_p1","photo":1,"level":"strong","extra":""}]'
+        required: true
+      untouched_run:
+        description: 'number of an earlier noise run that already judged the untouched photos'
+        default: ''
+      judge:
+        description: '0 = only make the pictures'
+        default: '1'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  tool:
+    name: ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.plan) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - name: The untouched photo's answers
+        if: inputs.untouched_run != ''
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: untouched-photo${{ matrix.job.photo }}
+          path: results/real
+          run-id: ${{ inputs.untouched_run }}
+          github-token: ${{ github.token }}
+      - name: The tool, start to finish
+        run: bash ci/tool.sh
+        env:
+          NAME: ${{ matrix.job.name }}
+          PHOTO: ${{ matrix.job.photo }}
+          LEVEL: ${{ matrix.job.level }}
+          EXTRA: ${{ matrix.job.extra || '' }}
+      - name: Judging
+        if: inputs.judge != '0'
+        run: bash ci/judge.sh
+        env:
+          NAME: ${{ matrix.job.name }}
+          PHOTO: ${{ matrix.job.photo }}
+          TURN: tool
+          LAYER: none
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: judged-${{ matrix.job.name }}_tool
+          path: results/real/
+          retention-days: 5

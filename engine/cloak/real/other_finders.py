@@ -15,7 +15,7 @@ import types
 
 import torch.nn as nn
 
-from .base import WEIGHTS, alone
+from .base import CODE, WEIGHTS, alone
 from .crowd import Eye
 from .onnx_net import Onnx
 
@@ -41,6 +41,7 @@ class Bare(nn.Module):
 class Birefnet(Eye):
     name = "birefnet"
     file = WEIGHTS / "others" / "birefnet_lite.safetensors"
+    code = tuple(CODE / "BiRefNet" / "birefnet_lite" / f for f in ("__init__.py", "birefnet.py", "BiRefNet_config.py"))
     side = 1024
 
     def build(self):

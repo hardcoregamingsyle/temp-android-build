@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import torch.nn as nn
 
-from .base import WEIGHTS, load_state, use_code
+from .base import CODE, WEIGHTS, load_state, use_code
 from .u2netp import Finder
 
 FOLDER = WEIGHTS / "finders"
@@ -36,6 +36,7 @@ class IsNet(Finder):
     side = 1024
     mean, std = (0.5, 0.5, 0.5), (1.0, 1.0, 1.0)
     file = FOLDER / "isnet-general-use.pth"
+    code = (CODE / "DIS" / "IS-Net" / "models" / "isnet.py",)
 
     def build(self):
         use_code("DIS/IS-Net/models")

@@ -31,7 +31,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from .base import WEIGHTS, alone, load_state, resize
+from .base import CODE, WEIGHTS, alone, load_state, resize
 from .u2netp import Finder
 
 FOLDER = WEIGHTS / "crowd"
@@ -47,6 +47,7 @@ class Eye(Finder):
     `sure` is the model's bare answer. Some makers' programs (InSPyReNet's, BEN2's) then stretch it until its
     surest spot counts as fully sure: finders_exam.py and people_check.py read every answer both ways."""
 
+    code = ()
     way = Image.BILINEAR
 
     def normal(self, small):
@@ -82,6 +83,8 @@ class Eomt(Eye):
 
     name = "eomt"
     file = FOLDER / "eomt" / "model.safetensors"
+    code = (FOLDER / "eomt" / "config.json",)
+    package = "transformers"
     side = 640
     any_size = False
     person = 0
@@ -114,6 +117,7 @@ class Tracer(Eye):
 
     name = "tracer"
     file = FOLDER / "TRACER-Efficient-0.pth"
+    code = tuple(CODE / "TRACER" / f for f in ("model/EfficientNet.py", "model/TRACER.py", "modules/att_modules.py", "modules/conv_modules.py", "util/effi_utils.py"))
     side = 320
 
     def build(self):
@@ -166,6 +170,7 @@ class OnThisMachine:
 class Inspyrenet(Eye):
     name = "inspyrenet"
     file = FOLDER / "inspyrenet_fast.pth"
+    code = tuple(CODE / "InSPyReNet" / "transparent_background" / f for f in ("InSPyReNet.py", "backbones/SwinTransformer.py", "modules/attention_module.py", "modules/context_module.py", "modules/decoder_module.py", "modules/layers.py"))
     side = 384
 
     def build(self):
@@ -194,6 +199,7 @@ class Ben2(Eye):
 
     name = "ben2"
     file = FOLDER / "ben2.safetensors"
+    code = (CODE / "BEN2" / "BEN2.py",)
     side = 1024
     way = Image.LANCZOS
 
@@ -220,6 +226,8 @@ class RfDetr(Eye):
 
     name = "rfdetr"
     file = FOLDER / "rfdetr" / "model.safetensors"
+    code = (FOLDER / "rfdetr" / "config.json",)
+    package = "transformers"
     side = 384
     person = 1
 

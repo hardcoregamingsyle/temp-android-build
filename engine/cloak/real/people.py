@@ -32,6 +32,7 @@ def against_the_rest(raw, mine):
 
 
 class Phone(Finder):
+    code = ()
     side = 256
     low = 0.0  # its colours run from here to 1
     any_size = False  # it takes no other size than its own
@@ -87,6 +88,7 @@ class Touch(Phone):
 class Vision(Finder):
     """One of torchvision's models that tell 21 things apart, one of them a person."""
 
+    code = ()  # (torchvision brings it)
     side = 520
     kind = ""
     spare = {}  # a second answer that only its makers' training needed

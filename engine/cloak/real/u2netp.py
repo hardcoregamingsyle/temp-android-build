@@ -5,12 +5,14 @@ github.com/xuebinqin/U-2-Net.
 """
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import numpy as np
 import torch.nn as nn
 import torch.nn.functional as F
 
 from ..surrogates import Segmenter
-from .base import WEIGHTS, load_state, photo_extent, resize, use_code
+from .base import CODE, WEIGHTS, load_state, photo_extent, resize, use_code
 
 MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
@@ -18,6 +20,9 @@ STD = (0.229, 0.224, 0.225)
 
 class Finder(Segmenter):
     name = "u2netp"
+    file = WEIGHTS / "u2netp" / "u2netp.pth"
+    code = (CODE / "U-2-Net" / "model" / "u2net.py",)  # files of its makers' own code that it runs
+    package = None  # a pip package it needs besides the usual ones
     prompted = False
     side = 320  # it reads every photo squashed to this square
     any_size = True  # it can also be fed other sizes
@@ -30,8 +35,13 @@ class Finder(Segmenter):
         from model.u2net import U2NETP
 
         net = U2NETP(3, 1)
-        net.load_state_dict(load_state(WEIGHTS / "u2netp" / "u2netp.pth"))
+        net.load_state_dict(load_state(self.file))
         return net, net.outconv
+
+    @classmethod
+    def ready(cls):
+        """Is everything it needs on this machine?"""
+        return all(f.is_file() for f in (cls.file, *cls.code)) and (cls.package is None or find_spec(cls.package) is not None)
 
     def __init__(self):
         super().__init__()
