@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cloak</string>
+    <string name="connect_title">Connect to your laptop</string>
+    <string name="connect_help">Start Cloak on your laptop. It shows an address and a 6-digit code. Type them here.</string>
+    <string name="address_label">Address (like 192.168.1.23:8443)</string>
+    <string name="code_label">6-digit code</string>
+    <string name="connect_button">Connect</string>
+    <string name="help_wifi">The laptop must be on, awake and on the same Wi-Fi.</string>
+    <string name="pick">Pick photos</string>
+    <string name="strength">How strong?</string>
+    <string name="level_clean">Cleanest: face and skin untouched</string>
+    <string name="level_balanced">Balanced: face untouched</string>
+    <string name="level_strong">Strongest: marks can show on face and skin</string>
+    <string name="levels_note">Your laptop cannot do the grey ones yet.</string>
+    <string name="photos_title">Your photos</string>
+    <string name="empty">Nothing here yet. Tap Pick photos. Each photo takes two to four hours.</string>
+    <string name="change">Change laptop or address</string>
+    <string name="channel_name">Photos ready</string>
+</resources>

@@ -1,0 +1,111 @@
+name: apk
+
+# Builds the Android app, runs the helper's tests, and uses the app on virtual phones.
+on:
+  push:
+    paths: ["app/**", "server/**", "test/**", "signed/**", ".github/workflows/apk.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the app
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" ANDROID_SDK="$ANDROID_HOME"
+          bash app/build.sh
+      - name: Say what was built
+        run: |
+          BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          "$BT/aapt2" dump badging app/out/cloak.apk | grep -E "^package|sdkVersion|targetSdk|uses-permission|launchable"
+          ls -l app/out/*.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: |
+            app/out/cloak.apk
+            app/out/aligned.apk
+          retention-days: 5
+
+  helper-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install --quiet pillow==13.0.0
+      - run: cd server && python -m unittest test_server
+
+  phone:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: "29", kind: default }
+          - { api: "34", kind: google_apis }
+          - { api: "36", kind: google_apis }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk
+          path: apk
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install --quiet pillow==13.0.0
+      - name: Which app file is tested
+        run: |
+          # A file signed on the laptop is the one people install: test exactly that one.
+          if [ -f signed/cloak.apk ]; then cp signed/cloak.apk apk/cloak.apk; echo "the signed file"; else echo "the file built just now"; fi
+          BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          "$BT/apksigner" verify --verbose --print-certs apk/cloak.apk
+          sha256sum apk/cloak.apk
+      - name: Get a virtual phone
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
+          IMAGE="system-images;android-${{ matrix.api }};${{ matrix.kind }};x86_64"
+          "$TOOLS/sdkmanager" --install emulator platform-tools "$IMAGE" < /dev/null | grep -v -E "^\[|^$" | tail -n 5
+          echo no | "$TOOLS/avdmanager" create avd --force -n phone -k "$IMAGE" -d pixel_6
+          printf 'hw.keyboard=yes\nhw.ramSize=4096\ndisk.dataPartition.size=6G\n' >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Switch it on
+        run: |
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+            -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.txt 2>&1 &
+          timeout 120 adb wait-for-device
+          for i in $(seq 1 180); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 2
+          done
+          adb shell getprop sys.boot_completed | grep -q 1 || { tail -n 30 emulator.txt; exit 1; }
+          sleep 15
+      - name: Use the app like a person would
+        run: python test/phone_test.py apk/cloak.apk seen
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: phone-${{ matrix.api }}
+          path: |
+            seen/*.png
+            seen/*.txt
+            seen/*.json
+            emulator.txt
+          retention-days: 5

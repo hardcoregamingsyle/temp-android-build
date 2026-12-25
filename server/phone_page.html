@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloak</title>
+<link rel="icon" href="data:,">
+<!-- The looks are set inside phone_page.js, because this page may not hold styles itself. -->
+<script src="phone_page.js" defer></script>
+</head>
+<body>
+<h1>Cloak</h1>
+<noscript><p>This page needs JavaScript. Turn it on in Chrome and load the page again.</p></noscript>
+<p id="net" role="status" hidden></p>
+
+<section id="pair" hidden>
+  <p id="why" hidden></p>
+  <label for="code">Type the 6 digit code shown in the laptop's window.</label>
+  <input id="code" type="text" inputmode="numeric" autocomplete="off" maxlength="6">
+  <button id="pairButton" type="button">Pair</button>
+  <p id="pairSaid" role="status"></p>
+</section>
+
+<div id="main" hidden>
+  <section>
+    <label for="photo">Choose a photo</label>
+    <p>Use a JPEG or PNG photo, 64 MB at most.</p>
+    <input id="photo" type="file" accept="image/jpeg,image/png">
+    <h2>How strong</h2>
+    <div id="levels"></div>
+    <button id="send" type="button">Protect this photo</button>
+    <p id="sendSaid" role="status"></p>
+  </section>
+
+  <section>
+    <h2>Your photos on the laptop</h2>
+    <p id="none" hidden>No photos yet.</p>
+    <ul id="jobs"></ul>
+  </section>
+</div>
+
+<footer>
+  <p>Your photos never leave your home Wi-Fi.</p>
+  <p>A photo takes 2 to 4 hours.</p>
+  <p>The laptop must stay on and plugged in.</p>
+</footer>
+</body>
+</html>

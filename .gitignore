@@ -1,0 +1,10 @@
+app/out/
+app/keys/
+server/state/
+server/jobs/
+__pycache__/
+*.pyc
+*.pem
+*.key
+*.keystore
+*.jks
