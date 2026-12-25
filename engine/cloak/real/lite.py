@@ -469,7 +469,7 @@ class Lite(nn.Module):
         if step.how["batch"]:
             raise NotImplementedError("GATHER over batches")
         axis = step.how["axis"] % a[0].ndim
-        return a[0].index_select(axis, a[1].reshape(-1).long()).reshape(*a[0].shape[:axis], *a[1].shape, *a[0].shape[axis + 1 :])
+        return a[0].index_select(axis, a[1].reshape(-1).long()).reshape([*a[0].shape[:axis], *a[1].shape, *a[0].shape[axis + 1 :]])
 
     def do_PAD(self, step, a):
         return _pad(a[0], a[1].tolist())

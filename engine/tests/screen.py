@@ -27,14 +27,14 @@ sys.path.insert(0, str(ENGINE / "tests"))
 import run_real as R  # noqa: E402
 from cloak.engine import Cloaker, Config  # noqa: E402
 from cloak.real import hard  # noqa: E402
-from cloak.real.u2netp import InTurn  # noqa: E402
+from cloak.real.u2netp import Crew, InTurn  # noqa: E402
 from cloak.removers import CHECKS, EXAM  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 from cloak.transforms import EDITS as T_EDITS  # noqa: E402
 
 PRACTISED, LEVEL, STEPS, OUT = sys.argv[2], sys.argv[3], int(sys.argv[4]), Path(sys.argv[5])
 EXTRA_ARGS = dict(a.split("=", 1) for a in sys.argv[6:])
-KNOWN = {"margin", "views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "facegrain", "ghost", "counter", "finders", "rotate", "samples"}
+KNOWN = {"crew", "margin", "views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "facegrain", "ghost", "counter", "finders", "rotate", "samples"}
 if set(EXTRA_ARGS) - KNOWN:
     raise SystemExit(f"unknown settings: {sorted(set(EXTRA_ARGS) - KNOWN)}")
 TEAM = [n for n in PRACTISED.split(",") if n]  # may hold toughened AIs ("mobilesam_h", see cloak/real/hard.py)
@@ -110,6 +110,7 @@ if FACEASKS and not ZONES:
     raise SystemExit("faceasks=1 does nothing without a parts map: give zones= as well")
 FINDERS = [n for n in EXTRA_ARGS.get("finders", "").split(",") if n]  # several finders, handed out to the practised AIs in turn: finders=u2netp,u2net,isnet (or u2net_h ..., see cloak/real/hard.py)
 ROTATE = switch("rotate")  # with finders=: every practised AI asks all of them in turn, one per look, so there may be more finders than AIs
+CREW = [n for n in EXTRA_ARGS.get("crew", "").split(",") if n]  # these finders are a practice partner of their own beside the team, one of them per look (cloak/real/u2netp.py Crew); it takes looks away from the team, so give more steps
 FINDER = bool(FINDERS) or switch("finder")  # also practise on the "main subject" finder, which a sticker button asks first (off: only pointing at you is practised)
 HAIR = float(EXTRA_ARGS.get("hair", -1.0))  # with zones=: the most the noise may change your hair, in steps (below 0 = no limit of its own)
 HAIRLIFT = float(EXTRA_ARGS.get("hairlift", -1.0))  # with zones=: the noise may lighten a hair pixel by at most this share of its own brightness (darkening stays free); below 0 = off
@@ -236,16 +237,20 @@ for student in students:
     wired = student.tricks(decay=DECAY, skip=SKIP)
     if DECAY < 1.0 or SKIP < 1.0:
         print(f"    {student.name}: early-layer decay {'%.2f' % DECAY if wired[0] else 'off'}, {wired[1]} side branches at {SKIP:.2f}", flush=True)
+crew = hard.finder_team(CREW)
+if any(f.tapped for f in crew):
+    raise SystemExit("crew= takes finders, not a tap-to-cut model")
+partners = students + ([Crew(crew)] if crew else [])
 start = time.time()
 cfg = Config(
     canvas=1024, strength=LEVEL, steps=STEPS, samples=SAMPLES, max_chain=1, mix="clip", fine_colour=True,
     objective="hide", warmup=0.1, plain_share=0.15, travel=1.0, decoy="natural", edits=PRACTICE_EDITS, alone=ALONE, high_pass=HIGHPASS, face_grain=FACEGRAIN,
     views=VIEWS, view_share=VIEW_SHARE, finest=FINEST, chroma=CHROMA, focus=FOCUS, smooth_sigma=SMOOTH, busy_power=BUSY, band_gain=BAND, lr=LR, blotch=BLOTCH, lone_edges=EDGES, cap=CAP, soften=SOFTEN, dark=DARK, band_texture=BANDTEX, soften_yardstick=YARDSTICK, soften_person=PERSON, eye=EYE, eye_wall=WALL, blue=BLUE, lr_end=SETTLE, shift=SHIFT, shift_lone=LONE, skin=SKIN, skin_shift=SKINSHIFT, texture=TEXTURE, organic=ORGANIC, base=BASE, shade=SHADE, skin_texture=SKINTEXTURE, cloud=CLOUD, seam=SEAM, face=FACE, body=BODY, zones=ZONES, hair=HAIR, hair_light=HAIRLIGHT, hair_lift=HAIRLIFT, hair_chroma=HAIRCHROMA, jitter=GHOST, counter=COUNTER,
 )
-cloaker = Cloaker(img, students, cfg, seed=SEED + PHOTO, real_mask=seen_you)
+cloaker = Cloaker(img, partners, cfg, seed=SEED + PHOTO, real_mask=seen_you)
 print(f"photo {PHOTO + 1} ({R.PHOTOS[PHOTO][:24]}), level {LEVEL}, practising on {', '.join(TEAM)}, extra views {VIEWS or 'none'} on {VIEW_SHARE:.0%} of edited looks, "
       f"picture aim {PICTURE}, finest grid 1/{FINEST}, colour kept {CHROMA:.0%}, allowance far from you {FOCUS:.0%}, pay-no-attention {'ON for ' + str(quiet) + ' layers' if PNA else 'off'}: "
-      f"before any noise, pointed " + ", ".join(f"{b['all']:.2f}" for b in cloaker.base_bare) + f"; set-up took {time.time() - t0:.0f}s", flush=True)
+      f"before any noise, pointed " + ", ".join(f"{np.mean(list(b.values())):.2f}" for b in cloaker.base_bare) + f"; set-up took {time.time() - t0:.0f}s", flush=True)
 if PICTURE and "local_crop" in VIEWS and not YOUPICTURE:
     print("    note: looks moved by local_crop are practised WITHOUT the picture aim (re-reading the targets is too slow)", flush=True)
 seen = {"plain": [], "upload": []}
@@ -327,7 +332,7 @@ change = float(np.abs(picture.astype(int) - img.astype(int)).mean())
 after = look(picture)
 show(f"PROTECTED, level {LEVEL}: PSNR {psnr:.1f} dB, SSIM {ssim:.3f}, average change {change:.1f} of 255, {time.time() - start:.0f}s", after)
 (OUT / "results.json").write_text(json.dumps({
-    "practised": PRACTISED, "team": TEAM, "level": LEVEL, "steps": STEPS, "psnr": psnr, "ssim": ssim, "change": change,
+    "practised": PRACTISED, "team": TEAM, "crew": CREW, "level": LEVEL, "steps": STEPS, "psnr": psnr, "ssim": ssim, "change": change,
     "views": None if RANDOM else VIEWS, "view_share": None if RANDOM else VIEW_SHARE, "picture": None if RANDOM else PICTURE,
     "finest": FINEST, "pna": None if RANDOM else PNA, "chroma": CHROMA, "focus": FOCUS, "random": RANDOM, "match": MATCH,
     "decay": None if RANDOM else DECAY, "skip": None if RANDOM else SKIP, "smooth": None if RANDOM else SMOOTH, "ghost": None if RANDOM else GHOST, "counter": None if RANDOM else COUNTER, "samples": SAMPLES, "seed": SEED,

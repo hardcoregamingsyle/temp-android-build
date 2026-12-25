@@ -159,7 +159,12 @@ def cases():
     yield one("ReduceMean", version=12)
     yield one("Gather", {"axis": 1}, more={"n": i(0, -1, 3)})
     yield one("Gather", {"axis": 2}, more={"n": np.array(4, np.int64)})
+    yield one("Gather", feed=f(9), more={"n": np.array(-2, np.int64)})
     yield one("Shape", number=7)
+    # the photo's own sides read off, one taken out and doubled, and put together again, as many files do before they enlarge
+    yield ("its own size", [("Shape", ["x"], ["all"], {}), ("Gather", ["all", "second"], ["one"], {"axis": 0}), ("Mul", ["one", "two"], ["more"], {}), ("Unsqueeze", ["more"], ["row"], {"axes": [0]}),
+                            ("Concat", ["row", "rest"], ["sides"], {"axis": 0}), ("Reshape", ["x", "sides"], ["y0"], {})],
+           {"x": f(1, 6, 4, 5)}, {"second": np.array(1, np.int64), "two": np.array(2, np.int64), "rest": i(2, -1)}, {"y0": 1}, 11)
     yield one("Cast", {"to": 7}, number=7)
     yield one("ConstantOfShape", {"value": np.array([2.5], np.float32)}, feed=i(2, 3))
     yield one("Expand", more={"s": i(2, 1, 1, 17)}, feed=f(2, 4, 1))

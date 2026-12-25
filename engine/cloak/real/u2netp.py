@@ -90,6 +90,37 @@ class Finder(Segmenter):
         return []
 
 
+class Crew(Segmenter):
+    """Several finders as ONE more practice partner of the main noise.
+
+    Every look goes to one of them, mostly to one that still sees you. An empty answer is
+    fine: a sticker button that finds nothing makes no sticker.
+    """
+
+    name = "finders"
+    prompted = False
+    SPARE = 0.15  # so much of a say keeps a finder that no longer sees you
+
+    def __init__(self, finders):
+        super().__init__()
+        self.finders = nn.ModuleDict({f.name: f for f in finders})
+        self.left = {f.name: 1.0 for f in finders}  # how much of you each still found lately
+
+    @property
+    def branches(self):  # the engine draws one of these for every look
+        return {name: self.SPARE + share for name, share in self.left.items()}
+
+    def logits(self, x, points=None, box=None):
+        return next(iter(self.finders.values())).logits(x)
+
+    def loss(self, x, scene, encoded, rng, push=1.0, branch=None):
+        answer = self.finders[branch].logits(x)
+        you = scene.real > 0.5
+        if x.requires_grad and bool(you.any()):  # (the first readings, without noise, are no news; nor is a crop you are not in)
+            self.left[branch] += 0.3 * (float((answer.detach()[you] > 0).float().mean()) - self.left[branch])
+        return self.hide_terms(answer, scene.fake, scene, want_other=False)
+
+
 class InTurn(Segmenter):
     """Several finders behind one name: every look goes to the next one, each once per round, in a new order every round."""
 

@@ -463,7 +463,7 @@ class Onnx(nn.Module):
         x, which = a[0], a[1].long()
         axis = step.how.get("axis", 0) % x.ndim
         which = torch.where(which < 0, which + x.shape[axis], which)
-        return x.index_select(axis, which.reshape(-1)).reshape(*x.shape[:axis], *which.shape, *x.shape[axis + 1 :])
+        return x.index_select(axis, which.reshape(-1)).reshape([*x.shape[:axis], *which.shape, *x.shape[axis + 1 :]])  # (a list: one number picked out of a row has no sides at all)
 
     def do_Shape(self, step, a):
         return torch.tensor(a[0].shape, dtype=torch.int64)[slice(step.how.get("start", 0), step.how.get("end"))]
