@@ -220,7 +220,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
                 uploaded = roll >= MOVED_LOOKS["plain"]
             if uploaded:
                 look = T.upload(look, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
-            own = getattr(eye, "own_ways", False)  # a face finder (cloak/real/face_finders.py): shrinks and counts by itself
+            own = getattr(eye, "own_ways", False)  # a face finder (cloak/real/face_finders.py) or a cut-out AI (pointed.py): shrinks and counts by itself
             if own:
                 eye.outline = who
             elif reframe and rng.random() < MOVED_LOOKS["other_shrink"]:

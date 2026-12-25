@@ -41,14 +41,23 @@ def code(folder, home, what, files):
     return [(f"code/{folder}/{place}", f"{home}/{place}", 0.02, f"sha256:{check}", f"{what} ({place.rsplit('/', 1)[-1]})") for place, check in files.items()]
 
 
+PARTS = ("weights/google/selfie_multiclass_256x256.tflite",
+         "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite",
+         16.4, "md5:6ca6a40d84bcb910420a1a43a295100a", "Google's body-parts model for phones (Apache-2.0)")
+
 # group: what it brings, [(where it goes in models/, address, MB, checksum, what it is)]
 GROUPS = {
-    "natural": ("the levels that leave your face alone: the tool must know where face, skin, hair and clothes are", [
-        ("weights/google/selfie_multiclass_256x256.tflite",
-         "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite",
-         16.4, "md5:6ca6a40d84bcb910420a1a43a295100a", "Google's body-parts model for phones (Apache-2.0)"),
-    ]),
-    "finders": ("a last faint layer practised on eleven finders of people and main subjects instead of one", [
+    "natural": ("the levels that leave your face alone: the tool must know where face, skin, hair and clothes are", [PARTS]),
+    "finders": ("a last faint layer practised on fifteen finders of people and main subjects instead of one", [
+        PARTS,
+        ("weights/people/magic_touch.tflite", "https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite",
+         6.2, "md5:3b1295f91561c13956cb422f714e2d07", "Google's tap-to-cut model for phones (Apache-2.0)"),
+        ("weights/people/modnet.onnx", f"{FACE}/Xenova/modnet/resolve/main/onnx/model.onnx", 25.9,
+         "sha256:07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9", "MODNet, a portrait cutter (Apache-2.0)"),
+        ("weights/people/human_segmentation_pphumanseg_2023mar.onnx",
+         (f"{FACE}/opencv/human_segmentation_pphumanseg/resolve/main/human_segmentation_pphumanseg_2023mar.onnx",
+          "https://github.com/opencv/opencv_zoo/raw/main/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx"), 6.2,
+         "sha256:552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24", "Baidu's finder of people in video calls (Apache-2.0)"),
         ("weights/google/selfie_segmenter.tflite", f"{GOOGLE}/selfie_segmenter/float16/1/selfie_segmenter.tflite", 0.2,
          "md5:3b2e3e1cfc7d31538caf00ff4e0fba8c", "Google's selfie finder for phones (Apache-2.0)"),
         ("weights/google/deeplab_v3.tflite", f"{GOOGLE}/deeplab_v3/float32/1/deeplab_v3.tflite", 2.8,

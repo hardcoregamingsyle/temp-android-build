@@ -31,6 +31,7 @@ reframe=1            the tougher practice: also crops, mirrors, turns, borders a
                      (looks=2 per step, busiest=8: the limit where the person is busiest); use steps=400
 team=u2netp,u2net,isnet   practise on several finders at once (cloak/real/more_finders.py); the judging
                      here stays with u2netp, finders_exam.py asks all the others
+pointed=mobilesam,sam2   cut-out AIs that take part as well, asked with clicks and boxes (cloak/real/pointed.py)
 
 If a results.json lies next to the picture (a run folder), what this layer was is written into it.
 """
@@ -59,12 +60,14 @@ import protect_photo  # noqa: E402
 import run_real as R  # noqa: E402
 from cloak import finder_pass  # noqa: E402
 from cloak.real.hard import finder_team as team, plain_names  # noqa: E402
+from cloak.real.pointed import Pointed  # noqa: E402
 from cloak.verify import edit, predict  # noqa: E402
 from finders_exam import met_finders, outline  # noqa: E402
 
 REAL = TESTS.parent.parent / "results" / "real"
 JUDGE = int(EXTRA.get("judge", 1))
 FULL = EXTRA.get("full", "0") == "1"
+POINTED = [n for n in EXTRA.get("pointed", "").split(",") if n]
 
 
 def settings(extra):
@@ -147,7 +150,12 @@ def main():
         if step % 25 == 0 or step == total:
             print(f"    step {step}/{total}, {time.time() - start:.0f}s", flush=True)
 
-    out = finder_pass.practise(img, base, you, finder if names == ("u2netp",) else team(names), free=free, most=most, seed=int(EXTRA.get("seed", 0)), progress=progress, **how)
+    eyes = finder if names == ("u2netp",) and not POINTED else team(names)
+    if POINTED:
+        R.with_extra(POINTED)
+        eyes += [Pointed(R.MODELS[name](), seed=i) for i, name in enumerate(POINTED)]
+        print(f"    beside them, asked with clicks and boxes: {', '.join(POINTED)}", flush=True)
+    out = finder_pass.practise(img, base, you, eyes, free=free, most=most, seed=int(EXTRA.get("seed", 0)), progress=progress, **how)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(OUT)
     notes = OUT.parent / "results.json"
@@ -155,7 +163,9 @@ def main():
         run = json.loads(notes.read_text())
         shield = {k: EXTRA[k] for k in ("level", "facemost") if k in EXTRA}
         run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": plain_names([*met_finders(run), *names]),
-                    "finder layer": {**how, **shield}})
+                    "finder layer": {**how, **shield, **({"pointed": POINTED} if POINTED else {})}})
+        if POINTED:
+            run["practised"] = list(dict.fromkeys([*([run["practised"]] if isinstance(run["practised"], str) else run["practised"]), *POINTED]))
         notes.write_text(json.dumps(run))
     label = f"finder layer (limit {limit:g}, smooth background {plain:g}, {steps} looks)" + (" on top of the base picture" if base is not img else "")
     if free is not None:

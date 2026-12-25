@@ -44,8 +44,10 @@ TEAM = ("mobilesam", "efficientsam", "sam2")  # three differently built cut-out 
 STEPS = 450  # practice steps of the measured run (150 for each of the three)
 # How each of them is practised on, the way tests/screen.py set them up for the measured runs
 # (recipe_check.py compares these too): pointing at the person only, the other aims and tricks
-# off. The sticker button's "main subject" finder gets its own layer afterwards.
-PRACTICE = dict(finder=False, picture=0.0, picture_on_you=False, app_clicks=False, ask_mix="all", margin=2.0, face_questions=False,
+# off. The questions are the hard ones: three sets of five clicks, an app's own among them, two boxes and
+# one tap, and every pixel must answer a clear "not you" (6 on the AIs' scale, where 0 is undecided). The
+# sticker button's "main subject" finder gets its own layer afterwards.
+PRACTICE = dict(finder=False, picture=0.0, picture_on_you=False, app_clicks=False, ask_mix="hard", margin=6.0, face_questions=False,
                 face_goal="hide", pay_no_attention=False, decay=1.0, skip=1.0)
 # The finder layer (cloak/finder_pass.py), as tests/finder_layer.py measured it: no pixel moved by more
 # than 2 steps of 255 (up to 8 where the person is busiest and hides it), 1 step on smooth background.
@@ -55,8 +57,8 @@ PRACTICE = dict(finder=False, picture=0.0, picture_on_you=False, app_clicks=Fals
 # this laptop is used; should it break down, the next.
 FULL = dict(limit=2.0, plain=1.0, reframe=True, busiest=8.0, looks=2)
 LAYERS = (
-    (("g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "ormbg", "u2netp", "u2net", "isnet", "eomt", "tracer", "inspyrenet"),
-     dict(steps=1100, even=True, **FULL), 1.75),
+    (("g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "ormbg", "u2netp", "u2net", "isnet", "eomt", "tracer", "inspyrenet",
+      "g_parts", "g_touch", "modnet", "pphumanseg"), dict(steps=340, even=True, **FULL), 0.54),
     (("u2netp", "u2net", "isnet"), dict(steps=120, even=True, **FULL), 0.23),
     (("u2netp",), dict(steps=150, limit=2.0, plain=1.0), 0.05),
 )
