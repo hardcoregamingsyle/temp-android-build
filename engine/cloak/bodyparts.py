@@ -6,10 +6,11 @@ there) and puts it on clothes, hair and background. That needs a parts map:
     0 not you   1 face   2 bare skin   3 clothes   4 hair   5 other (bags, hats, ...)
 
 `parts_map` makes one with a small body-parts model (the kind phones use to blur
-the background in a video call): MODEL below, run with the LiteRT runtime. Neither
-is part of the project until the owner has allowed the download, so `available()`
-says whether both are there. The bench (tests/parts.py) makes the same kind of
-map from hand-placed seed points instead.
+the background in a video call): MODEL below, 16 MB, Apache-2.0, read by our own
+runner (cloak/real/lite.py), so nothing else has to be installed. The file is not
+part of the project until the owner has allowed the download, so `available()`
+says whether it is there. The bench can make the same kind of map from hand-placed
+seed points instead (tests/parts.py).
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import cv2
 import numpy as np
 
 LABELS = {"face": 1, "skin": 2, "clothes": 3, "hair": 4, "other": 5}
-MODEL = Path(__file__).resolve().parents[2] / "models" / "weights" / "selfie_multiclass_256x256.tflite"
+MODEL = Path(__file__).resolve().parents[2] / "models" / "weights" / "google" / "selfie_multiclass_256x256.tflite"
 # what the model's six outputs mean, in its order: background, hair, body skin, face skin, clothes, others
 MODEL_TO_LABEL = (0, LABELS["hair"], LABELS["skin"], LABELS["face"], LABELS["clothes"], LABELS["other"])
 
@@ -64,27 +65,25 @@ def grow_skin(zone, reach=3):
 
 
 def available() -> bool:
-    if not MODEL.exists():
-        return False
-    try:
-        import ai_edge_litert.interpreter  # noqa: F401
-    except Exception:
-        return False
-    return True
+    return MODEL.is_file()
+
+
+_net = None
 
 
 def _scores(rgb):
     """The model's six scores per pixel for a picture (any size), as height x width x 6."""
-    from ai_edge_litert.interpreter import Interpreter
+    global _net
+    import torch
 
-    net = Interpreter(model_path=str(MODEL), num_threads=2)
-    net.allocate_tensors()
-    inp, out = net.get_input_details()[0], net.get_output_details()[0]
-    side_h, side_w = int(inp["shape"][1]), int(inp["shape"][2])
-    small = cv2.resize(rgb, (side_w, side_h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-    net.set_tensor(inp["index"], small[None])
-    net.invoke()
-    scores = net.get_tensor(out["index"])[0]
+    from .real.lite import Lite
+
+    if _net is None:
+        _net = Lite.read(MODEL)
+    # it wants its square of 256 x 256 with colours from -1 to 1
+    small = cv2.resize(rgb, (256, 256), interpolation=cv2.INTER_AREA).astype(np.float32) / 127.5 - 1.0
+    with torch.no_grad():
+        scores = _net(torch.from_numpy(small)[None])[0][0].numpy()
     if scores.ndim != 3 or scores.shape[-1] != len(MODEL_TO_LABEL):
         raise RuntimeError(f"the body-parts model answered in an unexpected shape {scores.shape}")
     return cv2.resize(scores, (rgb.shape[1], rgb.shape[0]), interpolation=cv2.INTER_LINEAR)

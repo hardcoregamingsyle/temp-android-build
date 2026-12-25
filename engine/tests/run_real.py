@@ -159,6 +159,19 @@ def consensus(img, sams, finder):
     return np.array(Image.fromarray(small).resize(img.shape[1::-1], Image.NEAREST), dtype=bool)
 
 
+def parts_map_of(photo, img, you):
+    """Where the parts map of sample photo N is kept (1 = face, 2 = bare skin, ...): a map that is there
+    already is used, else the body-parts model makes one."""
+    path = PROJECT / "results" / "real" / f"_zones_photo{photo}.png"
+    if not path.exists():
+        from cloak import bodyparts
+
+        if not bodyparts.available():
+            raise SystemExit(f"photo {photo} has no parts map, and the body-parts model is not here to make one")
+        bodyparts.save_map(img, you, path)
+    return path
+
+
 def pointing(real, seed=77):
     """The ways of pointing at you that are judged: {mode: [(clicks, box), ...]}.
 

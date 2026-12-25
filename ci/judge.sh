@@ -27,6 +27,9 @@ broken=0  # a finder that breaks down makes the job red at the end, but the rest
 nice -n 10 python -u tests/finders_exam.py "$RUN" threads=4 || broken=$?
 at "all cut-out questions"
 nice -n 10 python -u tests/rejudge.py "$RUN" threads=4
+at "the face on its own"
+nice -n 10 python -u tests/facecut.py "$RUN" "photo=$PHOTO" threads=4 || broken=$?
+cp "$OUT/looks/facecut_photo${PHOTO}.json" "$RUN/facecut.json" || true
 at "result"
 python tests/tally_runs.py "$OUT" "${NAME}_$TURN"
 python tests/tally_runs.py "$OUT" "${NAME}_$TURN" bar=0.4 | tail -n 1

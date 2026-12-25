@@ -63,13 +63,13 @@ def _small(rgb, size):
     return torch.from_numpy(np.array(img, np.float32) / 255.0).permute(2, 0, 1)[None]
 
 
-def limit_map(clean, you, limit, plain, free=None, busiest=None):
+def limit_map(clean, you, limit, plain, free=None, busiest=None, most=None):
     """How far each pixel may move, in 0..1 units (1 x 1 x h x w).
 
     The person and a rim round it: `limit`, rising to `busiest` (when given) where the
     person is busy (hair, patterned cloth). Background: `plain` where it is smooth,
     up to `limit` where it is busy. `free` (same shape, 0..1) scales it: 0 keeps a
-    pixel exactly as it is (a shielded face).
+    pixel exactly as it is (a shielded face). `most` (same shape) is a ceiling in steps.
     """
     with torch.no_grad():
         busy = busy_map(clean)
@@ -80,6 +80,8 @@ def limit_map(clean, you, limit, plain, free=None, busiest=None):
             room = torch.where(you > 0, limit + (busiest - limit) * busy, room)
         if free is not None:
             room = room * free.clamp(0, 1)
+        if most is not None:
+            room = torch.minimum(room, most)
     return room / 255.0
 
 
@@ -157,7 +159,7 @@ def _tap_on(mask, rng):
 
 
 def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, free=None, seed=0, progress=None, canvas=1024, lr=0.1,
-             reframe=False, busiest=None, looks=1, even=False):
+             reframe=False, busiest=None, looks=1, even=False, most=None):
     """`picture` with the finder layer added (uint8, same size).
 
     original  the untouched photo (uint8, H x W x 3): what hides noise is judged on it
@@ -171,6 +173,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
     busiest   the limit where the person is busiest (None: `limit` everywhere on the person)
     looks     looks averaged in every step
     even      every look pushes equally hard; finders that still see the person come up more often
+    most      optional H x W array: no pixel changes by more than this many steps of 255
     progress  called as progress(step, steps) after every step
     """
     if original.shape != picture.shape or original.shape[:2] != you.shape:
@@ -184,7 +187,10 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
     share = None
     if free is not None:
         share = torch.from_numpy(np.array(Image.fromarray(np.clip(np.asarray(free, np.float32), 0, 1), "F").resize(size[::-1], Image.BILINEAR), np.float32))[None, None]
-    room = limit_map(clean, mask, float(limit), float(plain), share, busiest)
+    ceiling = None
+    if most is not None:
+        ceiling = torch.from_numpy(np.array(Image.fromarray(np.asarray(most, np.float32), "F").resize(size[::-1], Image.BILINEAR), np.float32))[None, None]
+    room = limit_map(clean, mask, float(limit), float(plain), share, busiest, ceiling)
     rng = np.random.default_rng(seed)
     raw = torch.zeros((1, 1, *size), requires_grad=True)
     opt = torch.optim.Adam([raw], lr=lr)

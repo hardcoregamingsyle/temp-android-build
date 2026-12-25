@@ -132,6 +132,10 @@ class Config:
     # Big soft shapes are what the eye joins up into outlines that are not in
     # the photo, and the cut-out AIs do not need them (band dial, 25 Dec). 0 = off.
     high_pass: float = 0.0
+    # With zones: the same for the face alone. False edges on a face read as pieces of
+    # paper stuck on it, from about 3 steps on; a patch shows sooner than fine grain of
+    # the same strength (25 Dec, photo 2). Give the face a small limit (`skin`) as well. 0 = off.
+    face_grain: float = 0.0
     cloud: float = 0.0  # grid-free noise: every layer holds twice as many values and is blurred by this many of them when drawn (1 is right; 0 = square cells), so it draws soft shapes of any outline, never tiles
     skin_texture: float = 1.0  # share of the texture match (fine noise hidden in the photo's own texture) allowed inside the shield: skin's own grain hides little once you zoom in
     band_width: float = 0.012  # half-width of that band, as a share of the canvas
@@ -361,6 +365,9 @@ class Cloaker:
         self.hair_dim = None  # with hair_light: the share of the allowance dark hair keeps
         self.up_limit = None  # with hair_lift: how far each pixel may be LIGHTENED (0..1 units; the allowance outside the hair)
         self.hair_glow = None  # with hair_lift: hair_lift x the photo's own brightness
+        self.grain_part = None  # with face_grain: 1 on faces, soft rim
+        if cfg.face_grain > 0 and not cfg.zones:
+            raise ValueError("face_grain needs zones (the parts map says where the face is)")
         self.chroma = cfg.chroma  # a number, or with hair_chroma a per-pixel map
         if (cfg.hair >= 0 or cfg.hair_light > 0 or cfg.hair_lift >= 0 or cfg.hair_chroma >= 0) and not cfg.zones:
             raise ValueError("hair, hair_light, hair_lift and hair_chroma need zones (the parts map says where the hair is)")
@@ -411,6 +418,8 @@ class Cloaker:
             self.scene.face = face.to(cfg.device)
             if cfg.body >= 0:
                 self.face_part = torch.minimum(laid_out(parts == 1), self.shield)
+            if cfg.face_grain > 0:
+                self.grain_part = laid_out(parts == 1)
             if cfg.hair >= 0 or cfg.hair_light > 0 or cfg.hair_lift >= 0 or cfg.hair_chroma >= 0:
                 # (the shield is applied after the hair's limits, so where the two soft rims
                 # meet, at the hairline, both hold: face and skin keep theirs)
@@ -602,7 +611,9 @@ class Cloaker:
         if self.tint is not None:
             noise = noise * self.tint  # a change of light keeps the local colour (see Config.shade)
         if self.cfg.high_pass > 0:
-            noise = self._no_broad_shapes(noise)
+            noise = self._within(self._no_broad_shapes(noise, self.cfg.high_pass, self.scene.valid))
+        if self.grain_part is not None:
+            noise = self._within(noise * (1.0 - self.grain_part) + self._no_broad_shapes(noise, self.cfg.face_grain, self.grain_part))
         if self.up_limit is not None:
             # one-sided: cut what lightens too far, let gradients through so nothing gets stuck
             noise = noise + (torch.minimum(noise, self.up_limit) - noise).detach()
@@ -613,19 +624,21 @@ class Cloaker:
         # Keep inside the limit, but let gradients through so nothing gets stuck.
         return total + (torch.maximum(torch.minimum(total, self.limit), -self.limit) - total).detach()
 
-    def _no_broad_shapes(self, noise):
-        """The noise without its slow part (see Config.high_pass), still inside
-        the allowance. The slow part is the mean over the photo only, so the
-        padding round the photo does not pull it toward zero at the borders."""
-        sigma = 0.1874 * self.cfg.high_pass  # a pattern of that period passes the blur at half strength
+    @staticmethod
+    def _no_broad_shapes(noise, width, where):
+        """The noise in `where` (a map, 0..1) without its slow part (see Config.high_pass).
+        The slow part is the mean over that place only, so what lies beside it (the
+        padding round the photo, hair round a face) does not pull it off at the borders."""
+        sigma = 0.1874 * width  # a pattern of that period passes the blur at half strength
         radius = max(1, math.ceil(3 * sigma))
-        valid = self.scene.valid
-        weight = T.gaussian_blur(valid, sigma, radius=radius).clamp(min=1e-6)
-        slow = T.gaussian_blur(noise * valid, sigma, radius=radius) / weight
-        fine = (noise - slow) * valid
-        # taking the slow part out can lift a pixel past its allowance: cut that
-        # off, letting gradients through so nothing gets stuck
-        return fine + (torch.maximum(torch.minimum(fine, self.limit), -self.limit) - fine).detach()
+        weight = T.gaussian_blur(where, sigma, radius=radius).clamp(min=1e-6)
+        slow = T.gaussian_blur(noise * where, sigma, radius=radius) / weight
+        return (noise - slow) * where
+
+    def _within(self, noise):
+        """Taking the slow part out can lift a pixel past its allowance: cut that
+        off, letting gradients through so nothing gets stuck."""
+        return noise + (torch.maximum(torch.minimum(noise, self.limit), -self.limit) - noise).detach()
 
     def _flow(self):
         """How far each pixel is moved (1 x 2 x canvas x canvas, in pixels)."""

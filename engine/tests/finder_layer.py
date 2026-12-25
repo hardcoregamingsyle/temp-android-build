@@ -1,7 +1,7 @@
 """The finder layer on its own: make it with the app's own code, then judge the finder.
 
     python finder_layer.py <photo number> <out picture.png> [base=<picture>] [steps=..] [limit=..] [plain=..]
-                           [level=clean|balanced zones=<parts map>] [full=1 | longest=<pixels> [enlarge=1]]
+                           [level=clean|balanced zones=<parts map>|auto] [full=1 | longest=<pixels> [enlarge=1]]
                            [threads=1] [seed=0] [judge=1]
 
 Runs cloak/finder_pass.practise (what protect_photo.py runs after the cut-out AIs'
@@ -15,6 +15,8 @@ steps, limit and plain default to the app's (protect_photo.FINDER_LAYER), so a r
 without them measures what the app does; recipe_check.py holds the measured values.
 level= with zones=   the layer leaves the level's shielded parts alone, as the app does
                      (protect_photo.untouched_parts): clean = face and bare skin, balanced = face
+                     (zones=auto: the photo's own map, made with the body-parts model when there is none yet)
+facemost=1 with zones=   instead of level=: the layer may touch the face, but by this many steps at most
 full=1               the photo at its own size (up to the app's longest side) instead of the
                      bench's 1024: the noise is practised at the working size and stretched,
                      as for a phone photo. A base picture made at 1024 has its noise stretched
@@ -111,9 +113,15 @@ def main():
     base = img
     if "base" in EXTRA:
         base = fitted(np.array(Image.open(EXTRA["base"]).convert("RGB")), img, small)
-    free = None
+    free, most, zones = None, None, EXTRA.get("zones", "")
+    if zones == "auto":
+        zones = str(R.parts_map_of(PHOTO, small, outline(PHOTO, small, REAL)))
+    if "facemost" in EXTRA:
+        if "level" in EXTRA or not zones:
+            raise SystemExit("facemost= needs zones=, and no level=")
+        most = np.where(protect_photo.untouched_parts("balanced", zones, img.shape) == 0, np.float32(EXTRA["facemost"]), np.float32(255))
     if "level" in EXTRA:
-        free = protect_photo.untouched_parts(EXTRA["level"], EXTRA.get("zones", ""), img.shape)
+        free = protect_photo.untouched_parts(EXTRA["level"], zones, img.shape)
         if free is None:
             raise SystemExit("level=clean or level=balanced needs zones=<parts map of this photo>")
     print(f"photo {PHOTO}: {img.shape[1]} x {img.shape[0]}, the person is {100 * you.mean():.0f}% of it" + (f", {100 * (free == 0).mean():.0f}% of the picture is shielded ({EXTRA['level']})" if free is not None else ""), flush=True)
@@ -135,19 +143,22 @@ def main():
     if EXTRA.get("even", "0") == "1":  # several finders: equal pushes, and more turns for those that still see the person
         more["even"] = True
     names = EXTRA.get("team", "u2netp").split(",")
-    out = finder_pass.practise(img, base, you, finder if names == ["u2netp"] else team(names), steps=steps, limit=limit, plain=plain, free=free, seed=int(EXTRA.get("seed", 0)), progress=progress, **more)
+    out = finder_pass.practise(img, base, you, finder if names == ["u2netp"] else team(names), steps=steps, limit=limit, plain=plain, free=free, most=most, seed=int(EXTRA.get("seed", 0)), progress=progress, **more)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(OUT)
     notes = OUT.parent / "results.json"
     if notes.exists():
         run = json.loads(notes.read_text())
+        shield = {k: EXTRA[k] for k in ("level", "facemost") if k in EXTRA}
         run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": plain_names([*run.get("finders practised", []), *names]),
-                    "finder layer": dict(steps=steps, limit=limit, plain=plain, **more)})
+                    "finder layer": dict(steps=steps, limit=limit, plain=plain, **more, **shield)})
         notes.write_text(json.dumps(run))
     label = f"finder layer (limit {limit:g}, smooth background {plain:g}, {steps} looks)" + (" on top of the base picture" if base is not img else "")
     if free is not None:
         shielded = np.abs(out.astype(int) - base.astype(int)).max(2)[free == 0]
         print(f"    largest change inside the shielded parts: {int(shielded.max()) if shielded.size else 0}", flush=True)
+    if most is not None:
+        print(f"    largest change of the layer on the face: {int(np.abs(out.astype(int) - base.astype(int)).max(2)[most < 255].max())}", flush=True)
     if JUDGE >= 1:
         judge(finder, out, img, you, label)
     else:
