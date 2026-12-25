@@ -234,6 +234,8 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
                 seen = F.interpolate(who, size=score.shape[-2:], mode="area")
                 part = (F.relu(score + SURE) * seen).sum() / (seen.sum() + 1.0)
                 still = ((score > 0) * seen).sum() / (seen.sum() + 1.0)
+            if not part.requires_grad:
+                continue  # nothing of the person (or of the face) is left in this look: nothing to learn from it
             if even:
                 way = torch.autograd.grad(part, raw)[0]
                 pull += way / (way.abs().mean() + 1e-20) * min(1.0, float(part)) / looks  # (the last bit of the way is taken gently)
@@ -242,7 +244,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
                 loss = loss + part / looks
         if even:
             raw.grad = pull
-        else:
+        elif torch.is_tensor(loss):
             loss.backward()
         opt.step()
         if progress is not None:

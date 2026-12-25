@@ -1,12 +1,14 @@
 """Can faint noise hide a face from the AIs that look for one, and how strong does it have to be?
 
     python face_hide.py <out folder> photo=2 [on=<run folder>] [team=retina_mv2,retina_r34,s3fd | team=all] [limit=4]
-                        [steps=600] [busiest=<limit>] [rim=0.15] [seed=0] [threads=4] [name=hide]
+                        [steps=600] [busiest=<limit>] [bands=1] [rim=0.15] [seed=0] [threads=4] [name=hide]
 
 A layer like the finder layer (cloak/finder_pass.py), on the face only, practised on face finders
 (cloak/real/face_finders.py): brightness, at most `limit` steps of 255. It goes on the untouched
 photo, or with on= on a picture that already carries other noise. `rim`: how far round the face box
-it reaches, as a share of the box. Every look is moved, uploaded or shrunk another way, as the layer
+it reaches, as a share of the box. `busiest`: the limit where the face is busiest (eyes, brows, lips), where
+grain shows least. bands=1: every finder practises at small, usual and large sizes as three separate views, and
+those that still find the face come up more often. Every look is moved, uploaded or shrunk another way, as the layer
 against the "main subject" finders does. Then facefind.py says who still finds the face.
 
 Before it starts, every practice view is asked about the untouched photo next to the finder's usual
@@ -61,7 +63,7 @@ def both_say(eye, rgb, box):
 def main():
     places = [a for a in sys.argv[1:] if "=" not in a]
     extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
-    if len(places) != 1 or set(extra) - {"photo", "on", "team", "limit", "steps", "busiest", "rim", "seed", "threads", "name"}:
+    if len(places) != 1 or set(extra) - {"photo", "on", "team", "limit", "steps", "busiest", "bands", "rim", "seed", "threads", "name"}:
         raise SystemExit(__doc__)
     photo, limit, steps = int(extra.get("photo", 2)), float(extra.get("limit", 4)), int(extra.get("steps", 600))
     team, threads, rim = extra.get("team", "retina_mv2,retina_r34,s3fd").split(","), int(extra.get("threads", 4)), float(extra.get("rim", 0.15))
@@ -83,8 +85,8 @@ def main():
     for finder in asked:
         finder.close()
     del asked
-    views, wrong = eyes(team), []
-    for eye in views:
+    views, wrong = eyes(team, bands=extra.get("bands", "0") == "1"), []
+    for eye in {eye.name: eye for eye in views}.values():
         usual, view = both_say(eye, img, box)
         print(f"    {eye.name}: its usual program is {usual:.3f} sure of the face in the untouched photo, the practice view {view:.3f}", flush=True)
         if abs(usual - view) > LOOSE.get(eye.name, 0.02):
@@ -113,7 +115,7 @@ def main():
     into.mkdir(parents=True, exist_ok=True)
     Image.fromarray(picture).save(into / f"photo{photo}_protected.png")
     notes["face finders practised"] = team
-    notes["face hidden"] = dict(limit=limit, steps=steps, busiest=float(extra.get("busiest", limit)), rim=rim, on=extra.get("on", "the untouched photo"),
+    notes["face hidden"] = dict(limit=limit, steps=steps, busiest=float(extra.get("busiest", limit)), views=len(views), rim=rim, on=extra.get("on", "the untouched photo"),
                                 average=float(change[where].mean()), largest=int(change[where].max()))
     (into / "results.json").write_text(json.dumps(notes))
     print(f"{into.name}: practised on {', '.join(team)}; change where the layer is: {change[where].mean():.2f} on average, {change[where].max()} at most; elsewhere {change[~where].max()}", flush=True)

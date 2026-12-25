@@ -47,6 +47,7 @@ USUAL = 640  # the longest side face-swap tools shrink a photo to before they lo
 FAINT = 0.05
 SURE = 2.0  # practice pushes the raw score below minus this (a 12% "yes"), as in finder_pass.py
 SUREST = 24  # how many of the surest places are pushed at a time
+BANDS = {"usual": (20, 20), "small": (5, 19), "large": (21, 32)}  # longest side of the shrunk photo, in 32s: 640, 160..608, 672..1024
 
 
 def shrunk(rgb, longest=USUAL):
@@ -446,14 +447,19 @@ class FaceEye(nn.Module):
     own_ways = True  # it shrinks a photo in many ways by itself
     side = USUAL
 
-    def __init__(self, finder, seed=0):
+    def __init__(self, finder, seed=0, band=None):
         super().__init__()
-        self.finder, self.name, self.rng = finder, finder.name, np.random.default_rng(seed)
+        self.finder, self.name, self.rng, self.band = finder, finder.name, np.random.default_rng(seed), band
         self.outline = None  # the face's outline in the look, given before every score
 
     def shrink(self, photo):
-        """Shrunk the ways tools do it: mostly to the usual size, in half of the looks without averaging."""
-        longest = USUAL if self.rng.random() < 0.5 else min(self.finder.largest, int(self.rng.integers(5, 33)) * 32)
+        """Shrunk the ways tools do it: mostly to the usual size, in half of the looks without averaging. With a
+        band this view only ever sees sizes of that band, so each band gets the practice it needs."""
+        if self.band is None:
+            longest = USUAL if self.rng.random() < 0.5 else min(self.finder.largest, int(self.rng.integers(5, 33)) * 32)
+        else:
+            low, high = BANDS[self.band]
+            longest = min(self.finder.largest, int(self.rng.integers(low, high + 1)) * 32)
         h, w = photo.shape[-2:]
         scale = longest / max(h, w)
         size = max(32, int(h * scale)), max(32, int(w * scale))
@@ -490,5 +496,14 @@ class FaceEye(nn.Module):
         return F.relu(surest + SURE).square().mean(), float(surest[0] > 0)
 
 
-def eyes(names, seed=0):
-    return [FaceEye(KINDS[name](), seed + i) for i, name in enumerate(names)]
+def eyes(names, seed=0, bands=False):
+    """One view per finder, or with bands=True one per finder and band of sizes it can be shown (a finder that
+    always shrinks to its own small size has only the usual band)."""
+    out = []
+    for name in names:
+        finder = KINDS[name]()
+        for band in BANDS if bands else (None,):
+            if bands and band != "usual" and (len(finder.sizes) == 1 or BANDS[band][0] * 32 > finder.largest):
+                continue
+            out.append(FaceEye(finder, seed + len(out), band))
+    return out
