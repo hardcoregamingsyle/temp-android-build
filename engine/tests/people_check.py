@@ -1,0 +1,150 @@
+"""Can faint noise be practised on the finders of PEOPLE, and which other AIs does it carry over to?
+
+    python people_check.py <out folder> [photo=2] [teams=g_selfie;lraspp;u2netp,u2net,isnet;all] [steps=80] [limit=4] [threads=4]
+
+First every finder of people whose file is here (cloak/real/people.py) looks at the untouched photo:
+does it find the person, and how long does one practice look take? Then each team (teams are split
+by ";", "all" = every one of them together) practises a faint layer of its own, `steps` looks per
+member, and EVERY judge says what it still finds. That gives one table: a line per team, a column per
+judge, in each cell how well the judge's outline still fits the person (100 = perfectly, 60 = still a
+good sticker), averaged over the picture as it is, saved as a middling JPEG and shrunk to half.
+"*" = practised on. Google's models are judged by Google's own runner, its tap-to-cut with five taps.
+No noise from the cut-out AIs is in these pictures; it is a quick look at what carries over.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+import run_real as R  # noqa: E402
+from cloak import finder_pass  # noqa: E402
+from cloak.real import people  # noqa: E402
+from cloak.real.hard import FINDERS, finder_team  # noqa: E402
+from cloak.real.judges import OnnxFinder, PhoneFinder, PhoneTap, finders_here, phone_judges_here, practised_answer  # noqa: E402
+from cloak.verify import edit  # noqa: E402
+
+TRAVELS = ("nothing", "jpeg 50", "half size")
+
+
+def match(a, b):
+    return float((a & b).sum() / max(1, (a | b).sum()))
+
+
+def shown(picture, you, travel):
+    x, real, _, valid = edit(picture, travel, R.BATTERY[travel], you, None, R.TEST_SIZE, R.DEVICE)
+    return x, real, valid
+
+
+def panel(img, you, threads):
+    """{judge: function(canvas, outline, valid) -> how well its outline fits}"""
+    x, real, valid = shown(img, you, "nothing")
+    own = R.Finder()
+    eyes = {"u2netp": lambda c, r, v: match((practised_answer(own, c) > 0.5) & v, r)}
+
+    def wrap(look):
+        return lambda c, r, v: match((look(c) > 0.5) & v, r)
+
+    for name in finders_here():
+        eyes[name] = wrap(OnnxFinder(name, threads).answer)
+    phone, can_tap = phone_judges_here()
+    for name in phone:
+        google = PhoneFinder(name, x, real)
+        eyes[name] = wrap(google.answer)
+    if can_tap:
+        cutter = PhoneTap(x, real, R.inner_point(real))
+        eyes["google tap"] = lambda c, r, v: float(np.mean([match(m & v, r) for m in cutter.cut(c, [t[0][0] for t in R.pointing(r)["tap"]])]))
+    return eyes
+
+
+def ask(eyes, picture, you):
+    out = {}
+    for travel in TRAVELS:
+        x, real, valid = shown(picture, you, travel)
+        for name, eye in eyes.items():
+            out.setdefault(name, []).append(eye(x, real, valid))
+    return out
+
+
+def first_look(name, x, real, valid):
+    """The practice version on the untouched photo: (does it work, one line about it)"""
+    eye = finder_team([name])[0]
+    h, w = int(valid.any(1).sum()), int(valid.any(0).sum())
+    photo, person = x[..., :h, :w], real[:h, :w]
+    if eye.tapped:
+        across, down = R.inner_point(person)
+        eye.tap = (across, down)
+    leaf = photo.clone().requires_grad_(True)
+    begin = time.time()
+    score = eye.score(leaf)
+    score.clamp(-5, 5).sum().backward()
+    took = time.time() - begin
+    found = torch.nn.functional.interpolate(score.detach(), size=(h, w), mode="bilinear", align_corners=False)[0, 0].numpy() > 0
+    fits = match(found, person)
+    return fits > 0.6, f"fits {fits:.2f}, answer {tuple(score.shape)} from {float(score.detach().min()):.1f} to {float(score.detach().max()):.1f}, one practice look {took:.2f}s, slope {'reaches the photo' if float(leaf.grad.abs().max()) > 0 else 'IS LOST'}"
+
+
+def main():
+    extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+    places = [a for a in sys.argv[1:] if "=" not in a]
+    if len(places) != 1 or set(extra) - {"photo", "teams", "steps", "limit", "threads"}:
+        raise SystemExit(__doc__)
+    out, photo = Path(places[0]), int(extra.get("photo", 2))
+    out.mkdir(parents=True, exist_ok=True)
+    threads, steps, limit = int(extra.get("threads", 4)), int(extra.get("steps", 80)), float(extra.get("limit", 4))
+    torch.set_num_threads(threads)
+    img = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
+    x, _, valid = shown(img, np.ones(img.shape[:2], bool), "nothing")
+    seen = (practised_answer(R.Finder(), x) > 0.5) & valid
+    h, w = int(valid.any(1).sum()), int(valid.any(0).sum())
+    you = np.asarray(Image.fromarray(seen[:h, :w]).resize(img.shape[1::-1], Image.NEAREST))
+    x, real, valid = shown(img, you, "nothing")
+    print(f"photo {photo}: the person is {100 * you.mean():.0f}% of it (as the small finder sees it)", flush=True)
+
+    trouble, usable = [], []
+    for name in people.here():
+        try:
+            works, line = first_look(name, x, real, valid)
+            print(f"    {name:15s} {line}", flush=True)
+            (usable if works else trouble).append(name)
+        except Exception:  # noqa: BLE001  the others are still worth a look
+            trouble.append(name)
+            print(f"    {name:15s} does not run:", flush=True)
+            traceback.print_exc(limit=3, file=sys.stdout)
+
+    eyes = panel(img, you, threads)
+    table = {"untouched": ask(eyes, img, you)}
+    good = {n for n, v in table["untouched"].items() if np.mean(v) >= 0.6}
+    print("\njudges on the untouched photo: " + ", ".join(f"{n} {np.mean(v):.2f}" for n, v in table["untouched"].items()), flush=True)
+    asked = extra.get("teams", "g_selfie;lraspp;u2netp,u2net,isnet;all").split(";")
+    for team in asked:
+        names = usable if team == "all" else team.split(",")
+        if set(names) - set(FINDERS) or set(names) & set(trouble) or not names:
+            print(f"{team}: left out, not all of it runs here", flush=True)
+            continue
+        begin = time.time()
+        crew = finder_team(names)
+        picture = finder_pass.practise(img, img, you, crew if len(crew) > 1 else crew[0], steps=steps * len(crew), limit=limit, plain=limit / 2)
+        spent = time.time() - begin
+        Image.fromarray(picture).save(out / f"photo{photo}_{team.replace(',', '+')}.png")
+        table[team] = ask(eyes, picture, you)
+        cells = "  ".join(f"{n}{'*' if n in names else ''} {100 * np.mean(v):.0f}" for n, v in table[team].items() if n in good)
+        gap = np.abs(picture.astype(int) - img.astype(int)).max(2).mean()
+        print(f"{team} ({spent:.0f}s, average change {gap:.2f}):\n        {cells}", flush=True)
+        (out / f"photo{photo}.json").write_text(json.dumps(dict(photo=photo, steps=steps, limit=limit, travels=TRAVELS, table=table, usable=usable, trouble=trouble)))
+    print("\nall of them run" if not trouble else f"\nTROUBLE: {trouble}", flush=True)
+    sys.exit(1 if trouble else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -2,7 +2,7 @@
 
     python lite_check.py <out folder> [files=selfie_segmenter.tflite,...] [practise=1] [threads=4]
 
-For every .tflite file in models/weights/google (also those inside a .task bundle):
+For every .tflite file in models/weights/google and models/weights/people (also those inside a .task bundle):
 
     1. what is in it: its steps, sizes and colour scaling (<out>/<file>.txt has every step)
     2. the same picture through Google's plain runner (pip package ai-edge-litert) and through
@@ -36,7 +36,9 @@ sys.path.insert(0, str(HERE))
 import run_real as R  # noqa: E402
 from cloak import finder_pass  # noqa: E402
 from cloak.real.judges import PHONE, PHONE_FINDERS, PhoneFinder, practised_answer  # noqa: E402
-from cloak.real.lite import KINDS, Lite  # noqa: E402
+from cloak.real.lite import KINDS, Lite, pick  # noqa: E402
+from cloak.real.people import FOLDER as PEOPLE  # noqa: E402
+from cloak.real.people import KINDS as FINDERS  # noqa: E402
 from cloak.verify import edit  # noqa: E402
 
 CLOSE = 1e-3  # a step is the same if no number is further off than this share of its largest one
@@ -46,7 +48,7 @@ PHOTOS = (2, 5)
 def files():
     """{name: contents} of every model file, bundles unpacked"""
     out = {}
-    for path in sorted(PHONE.iterdir()):
+    for path in sorted([*PHONE.iterdir(), *(PEOPLE.iterdir() if PEOPLE.is_dir() else [])]):
         if path.suffix == ".tflite":
             out[path.name] = path.read_bytes()
         elif zipfile.is_zipfile(path):
@@ -128,40 +130,17 @@ def step_by_step(name, data, net, photo):
     return first is None
 
 
-def person(name, net, x):
-    """The rebuilt model's own "how sure" for the person, before squashing: (1, 1, h, w)."""
-    raw = net.raw(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
-    if raw.shape[1] == 1:
-        return raw
-    if name == "g_parts":  # 0 is the background; hair, skin and clothes are the person
-        return torch.logsumexp(raw[:, 1:], 1, keepdim=True) - raw[:, :1]
-    others = [i for i in range(raw.shape[1]) if i != 15]
-    return raw[:, 15:16] - torch.logsumexp(raw[:, others], 1, keepdim=True)
-
-
 SHRINKS = {
-    "picking": lambda t, size: F.interpolate(t, size=size, mode="bilinear", align_corners=False),
+    "picking from the corner": pick,
+    "picking from the middle": lambda t, size: F.interpolate(t, size=size, mode="bilinear", align_corners=False),
     "averaging": lambda t, size: F.interpolate(t, size=size, mode="bilinear", align_corners=False, antialias=True),
 }
 
 
-class Rebuilt:
-    """What finder_pass.practise needs to know of a finder."""
-
-    def __init__(self, name, net, low, shrink):
-        self.name, self.net, self.low, self.shrink = name, net, low, SHRINKS[shrink]
-        self.side = net.file.shapes[net.file.inputs[0]][1]
-
-    def score_at(self, small):
-        return person(self.name, self.net, small * (1 - self.low) + self.low)
-
-    def score(self, photo):
-        return self.score_at(self.shrink(photo, (self.side, self.side)))
-
-
-def as_mediapipe(name, net, practise):
+def as_mediapipe(name, practise):
     """The rebuilt model against MediaPipe's final answers. True if they agree."""
-    finder, good, best = R.Finder(), True, None
+    finder, mine, good = R.Finder(), FINDERS[name](), True
+    settled = mine.low
     for number in PHOTOS:
         img = R.load_photo(R.SAMPLES / R.PHOTOS[number - 1])
         x, *_, valid = edit(img, "nothing", R.BATTERY["nothing"], np.ones(img.shape[:2], bool), None, R.TEST_SIZE, R.DEVICE)
@@ -172,23 +151,24 @@ def as_mediapipe(name, net, practise):
         rows = []
         for low in (0.0, -1.0):
             for shrink in SHRINKS:
-                mine = Rebuilt(name, net, low, shrink)
+                mine.low = low
                 with torch.no_grad():
-                    ours = torch.sigmoid(F.interpolate(mine.score(x[..., :h, :w]), size=(h, w), mode="bilinear", align_corners=False))[0, 0].numpy()
+                    score = mine.score_at(SHRINKS[shrink](x[..., :h, :w], (mine.side, mine.side)))
+                    ours = F.interpolate(torch.sigmoid(score), size=(h, w), mode="bilinear", align_corners=False)[0, 0].numpy()
                 a, b = ours > 0.5, theirs[:h, :w] > 0.5
                 rows.append((float(np.abs(ours - theirs[:h, :w]).mean()), float((a & b).sum() / max(1, (a | b).sum())), low, shrink))
         rows.sort(key=lambda r: r[0])
         print(f"    photo {number}: Google's layer {google.layer}{' turned' if google.turned else ''}, match with the outline {google.found:.2f}; rebuilt, best way first:", flush=True)
         for gap, same, low, shrink in rows:
             print(f"        colours {low:g}..1, shrunk by {shrink}: average gap {gap:.4f}, same outline {same:.3f}", flush=True)
-        good &= rows[0][1] > 0.97
-        best = rows[0][2:]
+        mine.low = settled
+        good &= rows[0][1] > 0.97 and rows[0][2] == settled
         if practise:
             real = you[:h, :w]
             whole = np.asarray(Image.fromarray(real).resize(img.shape[1::-1], Image.NEAREST))
             begin = time.time()
             for limit in (2.0, 4.0):
-                out = finder_pass.practise(img, img, whole, Rebuilt(name, net, *best), steps=80, limit=limit, plain=limit / 2)
+                out = finder_pass.practise(img, img, whole, mine, steps=80, limit=limit, plain=limit / 2)
                 y, *_ = edit(out, "nothing", R.BATTERY["nothing"], whole, None, R.TEST_SIZE, R.DEVICE)
                 before, after = (float(((google.answer(t) > 0.5) & you).sum() / you.sum()) for t in (x, y))
                 print(f"        noise of {limit:g} steps practised on the rebuilt one: Google's own copy finds {100 * before:.0f}% -> {100 * after:.0f}% of the person, {time.time() - begin:.0f}s", flush=True)
@@ -231,7 +211,7 @@ def main():
             continue
         part(f"{name}: step by step", step_by_step, name, data, net, photo)
         if name in asked:
-            part(f"{name}: against MediaPipe", as_mediapipe, asked[name], net, extra.get("practise", "1") == "1")
+            part(f"{name}: against MediaPipe", as_mediapipe, asked[name], extra.get("practise", "1") == "1")
     print("\nall parts went well" if not trouble else f"\nTROUBLE: {trouble}", flush=True)
     sys.exit(1 if trouble else 0)
 

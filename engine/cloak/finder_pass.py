@@ -22,8 +22,8 @@ other input sizes, two looks per step (400 steps), and lets the noise be stronge
 8) where the person is busiest (hair, patterned cloth) and hides it. On the strong picture of
 sample photo 1 the finder then still made a good outline after 4 of 33 edits instead of 12.
 
-A list of finders (cloak/real/more_finders.py) makes every look go through one of them, drawn
-at random, so the noise cannot lean on one model's own weak spots.
+A list of finders (cloak/real/more_finders.py, people.py) makes every look go through one of them,
+drawn at random, so the noise cannot lean on one model's own weak spots.
 """
 from __future__ import annotations
 
@@ -38,6 +38,8 @@ from . import transforms as T
 from .perturbation import busy_map
 
 PLAIN_LOOKS = 0.3  # share of the practice looks at the picture as it is; the rest go through the app-upload edit
+# other sizes a finder may be fed, by its own size: (from, up to but not including, unit)
+SIZES = {320: (7, 18, 32), 520: (10, 21, 32), 1024: (10, 17, 64)}
 RIM = 8  # pixels round the person that keep the full limit
 SURE = 2.0  # the finder's raw score on the person is pushed below minus this (a 12% "yes")
 # with reframe=True: the shares of looks as it is / only uploaded / moved (6 in 10 of those uploaded as well),
@@ -79,13 +81,13 @@ def limit_map(clean, you, limit, plain, free=None, busiest=None):
 
 
 def _another_shrink(rng, own=320):
-    """Another way an app may bring a photo to its finder: another filter, another size (224..544;
-    640..1024 for a finder whose `own` size is 1024)."""
+    """Another way an app may bring a photo to its finder: another filter, another size (see SIZES;
+    a finder whose own size is not listed there takes no other)."""
     mode = ("bilinear", "bicubic", "area")[int(rng.integers(0, 3))]
-    if own == 320:
-        side = 320 if rng.random() < 0.25 else int(rng.integers(7, 18)) * 32  # 224, 256, ... 544
-    else:
-        side = own if rng.random() < 0.25 else int(rng.integers(10, 17)) * 64  # 640, 704, ... 1024
+    side = own
+    if rng.random() >= 0.25 and own in SIZES:
+        low, high, unit = SIZES[own]
+        side = int(rng.integers(low, high)) * unit
     smooth = rng.random() < 0.85
 
     def shrink(t):
@@ -142,6 +144,15 @@ def _moved(look, mask, rng):
     return look.float(), mask.float()
 
 
+def _tap_on(mask, rng):
+    """A tap somewhere on the person: (across, down) as shares of the picture."""
+    ys, xs = torch.nonzero(mask[0, 0] > 0.5, as_tuple=True)
+    if not len(ys):
+        return 0.5, 0.5
+    i = int(rng.integers(0, len(ys)))
+    return (int(xs[i]) + 0.5) / mask.shape[-1], (int(ys[i]) + 0.5) / mask.shape[-2]
+
+
 def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, free=None, seed=0, progress=None, canvas=1024, lr=0.1,
              reframe=False, busiest=None, looks=1):
     """`picture` with the finder layer added (uint8, same size).
@@ -192,6 +203,8 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
                 look = T.upload(look, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
             if reframe and rng.random() < MOVED_LOOKS["other_shrink"]:
                 shrink = _another_shrink(rng, eye.side)
+            if getattr(eye, "tapped", False):
+                eye.tap = _tap_on(who, rng)
             score = eye.score(look) if shrink is None else eye.score_at(shrink(look))
             seen = F.interpolate(who, size=score.shape[-2:], mode="area")
             loss = loss + (F.relu(score + SURE) * seen).sum() / (seen.sum() + 1.0) / looks

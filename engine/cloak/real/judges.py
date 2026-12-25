@@ -14,6 +14,9 @@ are practised on:
 button. They come as ready-to-run files (ONNX) from the popular rembg tool's own
 download page and are run the way that tool runs them:
     u2net, u2net_human, silueta, isnet, birefnet
+Two small finders of people from other makers, never practised on (Apache-2.0):
+    modnet       cuts portraits out (ZHKKKe/MODNet, the ready-to-run copy by Xenova)
+    pphumanseg   Baidu's, from OpenCV's model collection
 
 Google's own models for phones (MediaPipe, Apache-2.0), a family of its own; they need
 Google's runtime (pip package mediapipe):
@@ -114,19 +117,32 @@ FAR = (SamVitL, Sam2Large, RepVitSam)
 
 IMAGENET = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 HALF = ((0.5, 0.5, 0.5), (1.0, 1.0, 1.0))
-# name: (file, side of its input square, how it wants the colours, does its answer still need squashing to 0..1)
+EVEN = ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+# name: (file, side of its input square, how it wants the colours, does its answer still need squashing to 0..1),
+# and for models that do not come from the rembg page how they differ from the way that tool runs its own:
+#   folder  where the file is        plain  colours are divided by 255, not by the brightest one; shrunk the simple way
+#   keep    not squashed: the shorter side becomes `side`, both sides a multiple of this
+#   two     two layers, "not a person" and "a person"
 FINDERS = {
     "u2net": ("u2net.onnx", 320, IMAGENET, False),
     "u2net_human": ("u2net_human_seg.onnx", 320, IMAGENET, False),
     "silueta": ("silueta.onnx", 320, IMAGENET, False),
     "isnet": ("isnet-general-use.onnx", 1024, HALF, False),
     "birefnet": ("BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx", 1024, IMAGENET, True),
+    "modnet": ("modnet.onnx", 512, EVEN, False, dict(folder="people", plain=True, keep=32)),
+    "pphumanseg": ("human_segmentation_pphumanseg_2023mar.onnx", 192, EVEN, False, dict(folder="people", plain=True, two=True)),
 }
-FOLDER = WEIGHTS / "finders_onnx"
+
+
+def _finder(name):
+    """(its file, side, colours, squash, how it differs)"""
+    file, side, colours, squash, *more = FINDERS[name]
+    more = more[0] if more else {}
+    return WEIGHTS / more.get("folder", "finders_onnx") / file, side, colours, squash, more
 
 
 def finders_here():
-    return [name for name, (file, *_) in FINDERS.items() if (FOLDER / file).is_file()]
+    return [name for name in FINDERS if _finder(name)[0].is_file()]
 
 
 class OnnxFinder:
@@ -134,23 +150,28 @@ class OnnxFinder:
         import onnxruntime
 
         self.name = name
-        file, self.side, (mean, std), self.squash = FINDERS[name]
+        file, self.side, (mean, std), self.squash, self.more = _finder(name)
         self.mean, self.std = np.float32(mean), np.float32(std)
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = threads
         options.log_severity_level = 3
-        self.session = onnxruntime.InferenceSession(str(FOLDER / file), options, providers=["CPUExecutionProvider"])
+        self.session = onnxruntime.InferenceSession(str(file), options, providers=["CPUExecutionProvider"])
         self.entry = self.session.get_inputs()[0].name
 
     def answer(self, x):
         """How sure it is, per pixel of the canvas `x` (0..1, not stretched); the padding reads 0."""
         h, w = photo_extent(x)
         photo = Image.fromarray(np.rint(x[0, :, :h, :w].permute(1, 2, 0).cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8))
-        small = np.asarray(photo.resize((self.side, self.side), Image.LANCZOS), np.float32)
-        small = (small / max(float(small.max()), 1e-6) - self.mean) / self.std
+        size, plain = (self.side, self.side), self.more.get("plain", False)
+        if "keep" in self.more:
+            unit, scale = self.more["keep"], self.side / min(h, w)
+            size = tuple(max(1, int(v * scale + 1e-6) // unit) * unit for v in (w, h))
+        small = np.asarray(photo.resize(size, Image.BILINEAR if plain else Image.LANCZOS), np.float32)
+        small = (small / (255.0 if plain else max(float(small.max()), 1e-6)) - self.mean) / self.std
         out = self.session.run(None, {self.entry: small.transpose(2, 0, 1)[None].astype(np.float32)})[0]
-        out = np.asarray(out, np.float32).reshape(-1, *np.shape(out)[-2:])[0]
-        if self.squash:
+        out = np.asarray(out, np.float32).reshape(-1, *np.shape(out)[-2:])
+        out = out[1] - out[0] if self.more.get("two") else out[0]
+        if self.squash or self.more.get("two"):
             out = 1.0 / (1.0 + np.exp(-out))
         full = np.zeros(x.shape[-2:], np.float32)
         full[:h, :w] = np.asarray(Image.fromarray(out).resize((w, h), Image.BILINEAR))

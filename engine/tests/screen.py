@@ -157,6 +157,8 @@ img = R.load_photo(R.SAMPLES / R.PHOTOS[PHOTO])
 ref = R.consensus(img, [sams[n] for n in R.REFEREES], finder)
 students = [teachers[n] for n in TEAM]
 finder_crew = hard.finder_team(FINDERS)
+if any(f.tapped for f in finder_crew):
+    raise SystemExit("a tap-to-cut model cannot stand in for the finder here; it belongs in the finder layer (finder_layer.py)")
 seen_you = R.consensus(img, [sams[n] for n in PRACTISED], finder)  # (the originals, so a toughened team is made for the same outline)
 
 

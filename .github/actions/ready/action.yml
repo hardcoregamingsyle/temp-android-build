@@ -11,6 +11,13 @@ runs:
         path: models
         key: models-${{ hashFiles('ci/get_models.py') }}
         fail-on-cache-miss: true
+    - uses: actions/cache/restore@v6
+      with:
+        path: models/weights/people
+        key: people-${{ hashFiles('ci/get_people.py') }}
+    - name: Are the finders of people here?
+      shell: bash
+      run: ls models/weights/people 2>/dev/null || echo "none on this machine; noise.yml and people.yml fetch them"
     - name: Libraries
       shell: bash
       run: |

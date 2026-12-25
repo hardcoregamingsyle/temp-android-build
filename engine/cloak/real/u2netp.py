@@ -18,6 +18,8 @@ class Finder(Segmenter):
     name = "u2netp"
     prompted = False
     side = 320  # it reads every photo squashed to this square
+    any_size = True  # it can also be fed other sizes
+    tapped = False  # True: it answers "what is under this tap?", not "what is the main thing?"
     mean, std = MEAN, STD
 
     def build(self):
@@ -39,19 +41,24 @@ class Finder(Segmenter):
         # (no slope to follow) exactly where it is most sure it sees you. So the
         # raw score is taken from the layer just before the squashing.
         self._raw = None
-        last.register_forward_hook(self._keep)
+        if last is not None:  # (None: a kind that works its score out itself, see people.py)
+            last.register_forward_hook(self._keep)
 
     def _keep(self, module, inputs, output):
         self._raw = output
 
     def _run(self, x):
         h, w = photo_extent(x)
-        return self.score_at(resize(x[..., :h, :w], (self.side, self.side))), (h, w)
+        return self.score_at(self.shrink(x[..., :h, :w])), (h, w)
+
+    def shrink(self, photo):
+        """The photo at the size it is read at, shrunk the way the model's own app does it."""
+        return resize(photo, (self.side, self.side))
 
     def score(self, photo):
         """The raw score for a photo given on its own (no canvas round it, any size),
         at the model's own size. Borders in the picture are part of the picture."""
-        return self.score_at(resize(photo, (self.side, self.side)))
+        return self.score_at(self.shrink(photo))
 
     def score_at(self, small):
         """The raw score for a photo that is already at the size the model is to read it at."""

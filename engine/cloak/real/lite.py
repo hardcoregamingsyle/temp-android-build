@@ -232,6 +232,12 @@ def _enlarge(x, size, how):
     return _last(x)
 
 
+def pick(photo, size):
+    """A photo (1, 3, h, w) shrunk the way Google's phone tools do it: cell i is read at i x scale, between
+    the two nearest pixels; the pixels in between are never looked at."""
+    return _first(_enlarge(_last(photo), size, dict(corners=0, half=0)))
+
+
 def _nearest(x, size, how):
     for dim, want in ((1, size[0]), (2, size[1])):
         have = x.shape[dim]

@@ -35,6 +35,14 @@ jobs:
           lookup-only: true
       - if: steps.kept.outputs.cache-hit != 'true'
         run: python3 -I ci/get_models.py models
+      - uses: actions/cache@v6
+        id: people
+        with:
+          path: models/weights/people
+          key: people-${{ hashFiles('ci/get_people.py') }}
+          lookup-only: true
+      - if: steps.people.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_people.py models
 
   untouched:
     needs: models

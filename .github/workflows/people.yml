@@ -1,0 +1,89 @@
+name: people
+
+# Finders of people as practice partners: Google's phone AIs rebuilt and compared step by step,
+# and a table of what faint noise practised on each of them carries over to.
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: 'JSON list: [{"name":"a","photo":2,"more":"teams=g_selfie;all steps=80"}]'
+        required: true
+      rebuilt:
+        description: 'also compare the rebuilt phone AIs with Google''s runner (1 or 0)'
+        default: '1'
+
+permissions:
+  contents: read
+
+jobs:
+  files:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: kept
+        with:
+          path: models/weights/people
+          key: people-${{ hashFiles('ci/get_people.py') }}
+          lookup-only: true
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: python3 -I ci/get_people.py models
+
+  rebuilt:
+    needs: files
+    if: inputs.rebuilt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - name: Google's plain runner
+        run: |
+          pip install --quiet ai-edge-litert "numpy==2.4.6" || pip install --quiet --no-deps ai-edge-litert backports.strenum protobuf
+          pip list 2>/dev/null | grep -i -E "litert|numpy|flatbuffers|protobuf|mediapipe"
+      - name: Compare
+        run: cd engine && nice -n 10 python -u tests/lite_check.py ../out threads=4
+        env:
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rebuilt
+          path: out/
+          retention-days: 5
+
+  carry:
+    needs: files
+    name: carry ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.plan) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - name: Practise and ask
+        run: |
+          cd engine
+          read -r -a settings <<< "$MORE"
+          nice -n 10 python -u tests/people_check.py ../out photo="$PHOTO" threads=4 "${settings[@]}"
+        env:
+          PHOTO: ${{ matrix.job.photo }}
+          MORE: ${{ matrix.job.more }}
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: carry-${{ matrix.job.name }}
+          path: out/
+          retention-days: 5
