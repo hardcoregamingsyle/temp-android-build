@@ -104,6 +104,21 @@ def judge(picture, ref, sams, finder, travels=TRAVELS):
     return rows
 
 
+def untouched(kept, img, ref, sams, finder):
+    """The answers about the untouched photo: those in the kept file, and what it lacks (an AI that was not there
+    when it was made) asked now and added. Without that, such an AI would silently drop out of every table."""
+    rows = json.loads(kept.read_text())["rows"] if kept.exists() else []
+    been = [t for t in TRAVELS if any(r[0] == t for r in rows)]
+    have = {(r[0], r[1]) for r in rows}
+    late = {name: sam for name, sam in sams.items() if any((t, name) not in have for t in been)}
+    rest = [t for t in TRAVELS if t not in been]  # never asked, or nothing of the person is left after it
+    new = [r for r in judge(img, ref, late, finder, been) if r[2] != FINDER] if late and been else []
+    more = judge(img, ref, sams, finder, rest) if rest else []
+    if new or more:
+        kept.write_text(json.dumps({"reading": READING, "rows": [r for r in rows if r[1] not in late] + new + more}))
+    return sorted(sams if more else late), len(new) + len(more)
+
+
 def main():
     runs = [Path(a) for a in sys.argv[1:] if "=" not in a]
     extra = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
@@ -123,7 +138,7 @@ def main():
     finder = R.Finder()
     sams = {name: cls(finder=finder) for name, cls in R.MODELS.items() if not far or name in R.REFEREES}
     judges = {cls.name: cls(finder=finder) for cls in FAR} if far else sams
-    mark, refs = "_far" if far else "", {}
+    mark, refs, complete = "_far" if far else "", {}, set()
     for run in runs:
         done = json.loads((run / "results.json").read_text())
         photo = int(done.get("photo", 1))
@@ -138,9 +153,11 @@ def main():
                 # judged under an older reading: keep the old file aside, judge again
                 aside = 1 + sum(1 for _ in kept.parent.glob(kept.stem + "_v*.json"))
                 kept.replace(kept.with_name(f"{kept.stem}_v{aside}.json"))
-        if not kept.exists():
-            kept.write_text(json.dumps({"reading": READING, "rows": judge(img, ref, judges, finder)}))
-            print(f"unprotected photo {photo} judged, {time.time() - t0:.0f}s", flush=True)
+        if kept not in complete:
+            complete.add(kept)
+            asked, count = untouched(kept, img, ref, judges, finder)
+            if count:
+                print(f"unprotected photo {photo}: {count} answers of {', '.join(asked)} judged, {time.time() - t0:.0f}s", flush=True)
         picture = np.array(Image.open(run / f"photo{photo}_protected.png").convert("RGB"))
         if picture.shape != img.shape:
             raise SystemExit(f"{run}: protected picture {picture.shape} does not fit the photo {img.shape}")

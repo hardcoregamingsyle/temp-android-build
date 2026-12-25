@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from compare_judged import RATED, baseline  # noqa: E402
 from finders_exam import MARKS, met_finders, standing, tally, tap_tally  # noqa: E402
-from tally_runs import POINTED, pairs  # noqa: E402
+from tally_runs import POINTED, pairs, unpaired  # noqa: E402
 
 AIS = ("mobilesam", "efficientsam", "sam2", "efficientvit", "sam_vit_b", "sam2_base")
 FAR = ("sam_vit_l", "sam2_large", "repvit_sam")
@@ -43,6 +43,9 @@ def counts(folder, run, bar):
         asked.append((old, answers["rows"], "far panel", "far button"))
         far = answers.get("travels") == done.get("travels")
     for old, rows, group, button in asked:
+        gone = unpaired(old, rows)
+        if gone:
+            print(f"{run.name}: NOT COUNTED, the untouched photo's answers are missing: {', '.join(sorted(gone))}")
         for (_, model, mode), b, a in pairs(old, rows):
             if b[RATED] < bar:
                 continue
@@ -54,7 +57,8 @@ def counts(folder, run, bar):
     eyes, kept = run / "finders.json", folder / f"_finders_unprotected_photo{photo}.json"
     if eyes.exists() and kept.exists():
         for name, c in tally(json.loads(kept.read_text()), json.loads(eyes.read_text())).items():
-            worst = max(c["plain"], c["stretched"], key=lambda v: v[0] / max(1, v[1]))
+            # the harder reading; one that never gave a good outline of the untouched photo says nothing
+            worst = max(c["plain"], c["stretched"], key=lambda v: (v[1] > 0, v[0] / max(1, v[1]), v[1]))
             into = count["finders " + standing(name, known)]
             into[0] += worst[0]
             into[1] += worst[1]

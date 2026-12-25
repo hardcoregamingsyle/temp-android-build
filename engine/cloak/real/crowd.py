@@ -42,7 +42,10 @@ def grow(t, times):
 
 
 class Eye(Finder):
-    """`score_at` for practising (raw scores, slopes kept), `sure` for judging (0..1, from a PIL photo)."""
+    """`score_at` for practising (raw scores, slopes kept), `sure` for judging (0..1, from a PIL photo).
+
+    `sure` is the model's bare answer. Some makers' programs (InSPyReNet's, BEN2's) then stretch it until its
+    surest spot counts as fully sure: finders_exam.py and people_check.py read every answer both ways."""
 
     way = Image.BILINEAR
 

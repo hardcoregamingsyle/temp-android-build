@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +31,16 @@ def pairs(before, after):
     for key, rows in new.items():
         if len(old.get(key, ())) == len(rows):
             yield from ((key, b, a) for b, a in zip(old[key], rows))
+
+
+def unpaired(before, after):
+    """{AI: how many of its answers cannot be counted, because the untouched photo's answers for them are missing}"""
+    old, new = Counter(tuple(r[:3]) for r in before), Counter(tuple(r[:3]) for r in after)
+    gone = Counter()
+    for key, count in new.items():
+        if old[key] != count:
+            gone[key[1]] += count
+    return dict(gone)
 
 
 def main():
@@ -62,6 +72,9 @@ def main():
             total[name][0] += count[name][0]
             total[name][1] += count[name][1]
         print(f"{run.name}: photo {done['photo']}, {done.get('psnr') or 0:.1f} dB | " + ", ".join(text))
+        gone = unpaired(before, done["rows"])
+        if gone:
+            print(f"      NOT COUNTED, the untouched photo's answers are missing: {', '.join(f'{m} ({n} answers)' for m, n in sorted(gone.items()))}")
         eyes = run / "finders.json"
         kept = folder / f"_finders_unprotected_photo{done['photo']}.json"
         if eyes.exists() and kept.exists():

@@ -34,7 +34,7 @@ from cloak.transforms import EDITS as T_EDITS  # noqa: E402
 
 PRACTISED, LEVEL, STEPS, OUT = sys.argv[2], sys.argv[3], int(sys.argv[4]), Path(sys.argv[5])
 EXTRA_ARGS = dict(a.split("=", 1) for a in sys.argv[6:])
-KNOWN = {"views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "facegrain", "ghost", "counter", "finders"}
+KNOWN = {"views", "share", "picture", "finest", "threads", "pna", "chroma", "photo", "focus", "random", "decay", "skip", "smooth", "seed", "match", "busy", "clicks", "band", "lr", "blotch", "edges", "cap", "soften", "dark", "bandtex", "yardstick", "person", "eye", "wall", "blue", "settle", "shift", "lone", "shiftmatch", "skin", "skinshift", "texture", "organic", "base", "shade", "skintexture", "cloud", "seam", "youpicture", "face", "body", "finder", "zones", "faceasks", "facegoal", "hair", "hairlight", "asks", "hairlift", "hairchroma", "edits", "alone", "highpass", "facegrain", "ghost", "counter", "finders", "rotate"}
 if set(EXTRA_ARGS) - KNOWN:
     raise SystemExit(f"unknown settings: {sorted(set(EXTRA_ARGS) - KNOWN)}")
 TEAM = [n for n in PRACTISED.split(",") if n]  # may hold toughened AIs ("mobilesam_h", see cloak/real/hard.py)

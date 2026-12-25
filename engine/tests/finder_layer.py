@@ -60,7 +60,7 @@ import run_real as R  # noqa: E402
 from cloak import finder_pass  # noqa: E402
 from cloak.real.hard import finder_team as team, plain_names  # noqa: E402
 from cloak.verify import edit, predict  # noqa: E402
-from finders_exam import outline  # noqa: E402
+from finders_exam import met_finders, outline  # noqa: E402
 
 REAL = TESTS.parent.parent / "results" / "real"
 JUDGE = int(EXTRA.get("judge", 1))
@@ -150,7 +150,7 @@ def main():
     if notes.exists():
         run = json.loads(notes.read_text())
         shield = {k: EXTRA[k] for k in ("level", "facemost") if k in EXTRA}
-        run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": plain_names([*run.get("finders practised", []), *names]),
+        run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": plain_names([*met_finders(run), *names]),
                     "finder layer": dict(steps=steps, limit=limit, plain=plain, **more, **shield)})
         notes.write_text(json.dumps(run))
     label = f"finder layer (limit {limit:g}, smooth background {plain:g}, {steps} looks)" + (" on top of the base picture" if base is not img else "")
@@ -158,7 +158,8 @@ def main():
         shielded = np.abs(out.astype(int) - base.astype(int)).max(2)[free == 0]
         print(f"    largest change inside the shielded parts: {int(shielded.max()) if shielded.size else 0}", flush=True)
     if most is not None:
-        print(f"    largest change of the layer on the face: {int(np.abs(out.astype(int) - base.astype(int)).max(2)[most < 255].max())}", flush=True)
+        on_face = np.abs(out.astype(int) - base.astype(int)).max(2)[most < 255]
+        print(f"    largest change of the layer on the face: {int(on_face.max())}" if on_face.size else "    THE PARTS MAP SHOWS NO FACE: the layer is not held back anywhere", flush=True)
     if JUDGE >= 1:
         judge(finder, out, img, you, label)
     else:

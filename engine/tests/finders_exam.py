@@ -92,7 +92,7 @@ def standing(name, practised):
 
 def met_finders(notes):
     """The finders a picture was practised on, from its results.json (the oldest ones only knew u2netp)."""
-    if notes.get("random"):
+    if notes.get("random") and "finder layer" not in notes:  # (random noise, but a layer on top of it is practised)
         return []
     return notes.get("finders practised", ["u2netp"]) if notes.get("finder practised", True) else []
 

@@ -8,7 +8,8 @@ does it find the person, and how long does one practice look take? Then each tea
 by ";", "all" = every one of them together) practises a faint layer of its own, `steps` looks per
 member, and EVERY judge says what it still finds. That gives one table: a line per team, a column per
 judge, in each cell how well the judge's outline still fits the person (100 = perfectly, 60 = still a
-good sticker), averaged over the picture as it is, saved as a middling JPEG and shrunk to half.
+good sticker), averaged over the picture as it is, saved as a middling JPEG and shrunk to half. Every
+answer is read as it is and stretched (see finders_exam.py), and the reading that finds you better counts.
 The judges come last and one at a time: all of them open together need more memory than there is.
 "*" = practised on. Google's models are judged by Google's own runner, its tap-to-cut with five taps.
 No noise from the cut-out AIs is in these pictures; it is a quick look at what carries over.
@@ -37,6 +38,7 @@ from cloak.real import crowd, people  # noqa: E402
 from cloak.real.hard import FINDERS, finder_team  # noqa: E402
 from cloak.real.judges import PhoneTap, finders_here, judge, phone_judges_here, practised_answer  # noqa: E402
 from cloak.verify import edit  # noqa: E402
+from finders_exam import exam  # noqa: E402
 
 TRAVELS = ("nothing", "jpeg 50", "half size")
 PARTNERS = {**people.KINDS, **crowd.KINDS}  # to practise on, next to u2netp, u2net and isnet
@@ -53,15 +55,22 @@ def shown(picture, you, travel):
 
 
 def ask(name, looks, threads):
-    """{picture: [how well this judge's outline fits, travel by travel]}; `looks` is {picture: [(canvas, outline, valid)]}"""
+    """{picture: [(how well this judge's outline fits, the same with its answer stretched), travel by travel]}; `looks` is
+    {picture: [(canvas, outline, valid)]}. Many removers stretch an unsure answer until its surest spot counts as sure, so
+    both are kept, as in finders_exam.py, and the harder one is what the table shows."""
     x, real, _ = looks["untouched"][0]
     if name == "google tap":
         with closing(PhoneTap(x, real, R.inner_point(real))) as eye:
             def fits(c, r, v):
-                return float(np.mean([match(m & v, r) for m in eye.cut(c, [t[0][0] for t in R.pointing(r)["tap"]])]))
+                return (float(np.mean([match(m & v, r) for m in eye.cut(c, [t[0][0] for t in R.pointing(r)["tap"]])])),) * 2
             return {of: [fits(*look) for look in travels] for of, travels in looks.items()}
     with closing(judge(name, x, real, threads)) as eye:
-        return {of: [match((eye.answer(c) > 0.5) & v, r) for c, r, v in travels] for of, travels in looks.items()}
+        return {of: [tuple(row[3:5]) for row in exam([("", *look) for look in travels], name, eye.answer)] for of, travels in looks.items()}
+
+
+def harder(fits):
+    """The average over the travels of the reading that finds the person better."""
+    return float(np.mean([max(both) for both in fits]))
 
 
 def first_look(name, x, real, valid):
@@ -149,12 +158,12 @@ def main():
             trouble.append(f"{name} (as a judge)")
             traceback.print_exc(limit=3, file=sys.stdout)
             continue
-        print(f"    {name:15s} {' '.join(f'{100 * np.mean(row[name]):3.0f}' for row in table.values())}   {time.time() - begin:.0f}s{held()}", flush=True)
+        print(f"    {name:15s} {' '.join(f'{100 * harder(row[name]):3.0f}' for row in table.values())}   {time.time() - begin:.0f}s{held()}", flush=True)
         (out / f"photo{photo}.json").write_text(json.dumps(dict(photo=photo, steps=steps, limit=limit, how=more, travels=TRAVELS, table=table, usable=usable, trouble=trouble)))
-    good = {n for n, v in table["untouched"].items() if np.mean(v) >= 0.6}
-    print("\njudges on the untouched photo: " + ", ".join(f"{n} {np.mean(v):.2f}" for n, v in table["untouched"].items()), flush=True)
+    good = {n for n, v in table["untouched"].items() if harder(v) >= 0.6}
+    print("\njudges on the untouched photo: " + ", ".join(f"{n} {harder(v):.2f}" for n, v in table["untouched"].items()), flush=True)
     for team, (names, line) in about.items():
-        cells = "  ".join(f"{n}{'*' if n in names else ''} {100 * np.mean(v):.0f}" for n, v in table[team].items() if n in good)
+        cells = "  ".join(f"{n}{'*' if n in names else ''} {100 * harder(v):.0f}" for n, v in table[team].items() if n in good)
         print(f"{team} ({line}):\n        {cells}", flush=True)
     print("\nall of them run" if not trouble else f"\nTROUBLE: {trouble}", flush=True)
     sys.exit(1 if trouble else 0)
