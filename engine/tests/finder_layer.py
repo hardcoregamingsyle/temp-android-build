@@ -27,9 +27,14 @@ enlarge=1            with longest=: the small photo is enlarged to the bench's 1
 judge=0 only makes the picture; judge=2 also judges the untouched photo and the base.
 reframe=1            the tougher practice: also crops, mirrors, turns, borders and other input sizes
                      (looks=2 per step, busiest=8: the limit where the person is busiest); use steps=400
+team=u2netp,u2net,isnet   practise on several finders at once (cloak/real/more_finders.py); the judging
+                     here stays with u2netp, finders_exam.py asks all the others
+
+If a results.json lies next to the picture (a run folder), what this layer was is written into it.
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -51,6 +56,7 @@ torch.set_num_threads(int(EXTRA.get("threads", 1)))
 import protect_photo  # noqa: E402
 import run_real as R  # noqa: E402
 from cloak import finder_pass  # noqa: E402
+from cloak.real.more_finders import team  # noqa: E402
 from cloak.verify import edit, predict  # noqa: E402
 from finders_exam import outline  # noqa: E402
 
@@ -126,9 +132,16 @@ def main():
     more = {}
     if EXTRA.get("reframe", "0") == "1":
         more = dict(reframe=True, busiest=float(EXTRA.get("busiest", 8)), looks=int(EXTRA.get("looks", 2)))
-    out = finder_pass.practise(img, base, you, finder, steps=steps, limit=limit, plain=plain, free=free, seed=int(EXTRA.get("seed", 0)), progress=progress, **more)
+    names = EXTRA.get("team", "u2netp").split(",")
+    out = finder_pass.practise(img, base, you, finder if names == ["u2netp"] else team(names), steps=steps, limit=limit, plain=plain, free=free, seed=int(EXTRA.get("seed", 0)), progress=progress, **more)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(OUT)
+    notes = OUT.parent / "results.json"
+    if notes.exists():
+        run = json.loads(notes.read_text())
+        run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": names,
+                    "finder layer": dict(steps=steps, limit=limit, plain=plain, **more)})
+        notes.write_text(json.dumps(run))
     label = f"finder layer (limit {limit:g}, smooth background {plain:g}, {steps} looks)" + (" on top of the base picture" if base is not img else "")
     if free is not None:
         shielded = np.abs(out.astype(int) - base.astype(int)).max(2)[free == 0]

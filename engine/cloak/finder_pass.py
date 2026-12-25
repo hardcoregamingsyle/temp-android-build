@@ -21,6 +21,9 @@ take, so it runs after them.
 other input sizes, two looks per step (400 steps), and lets the noise be stronger (`busiest`,
 8) where the person is busiest (hair, patterned cloth) and hides it. On the strong picture of
 sample photo 1 the finder then still made a good outline after 4 of 33 edits instead of 12.
+
+A list of finders (cloak/real/more_finders.py) makes every look go through one of them, drawn
+at random, so the noise cannot lean on one model's own weak spots.
 """
 from __future__ import annotations
 
@@ -75,10 +78,14 @@ def limit_map(clean, you, limit, plain, free=None, busiest=None):
     return room / 255.0
 
 
-def _another_shrink(rng):
-    """Another way an app may bring a photo to its finder: another filter, another size (224..544)."""
+def _another_shrink(rng, own=320):
+    """Another way an app may bring a photo to its finder: another filter, another size (224..544;
+    640..1024 for a finder whose `own` size is 1024)."""
     mode = ("bilinear", "bicubic", "area")[int(rng.integers(0, 3))]
-    side = 320 if rng.random() < 0.25 else int(rng.integers(7, 18)) * 32  # 224, 256, ... 544
+    if own == 320:
+        side = 320 if rng.random() < 0.25 else int(rng.integers(7, 18)) * 32  # 224, 256, ... 544
+    else:
+        side = own if rng.random() < 0.25 else int(rng.integers(10, 17)) * 64  # 640, 704, ... 1024
     smooth = rng.random() < 0.85
 
     def shrink(t):
@@ -143,7 +150,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
     picture   what the layer is added to: the untouched photo, or one that already
               carries the cut-out AIs' noise (same size)
     you       where the person is (bool, H x W)
-    finder    the finder to practise on (cloak.real.u2netp.Finder)
+    finder    the finder to practise on (cloak.real.u2netp.Finder), or a list of them
     free      optional H x W array in 0..1: the share of the limit each pixel may
               use; 0 = stays exactly as it is
     reframe   also practise on crops, mirrors, turns, borders and other input sizes
@@ -155,6 +162,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
         raise ValueError("the photo, the picture and the person's outline must have the same size")
     if steps < 1 or limit <= 0:
         return picture.copy()
+    finders = list(finder) if isinstance(finder, (list, tuple)) else [finder]
     size = _working_size(original.shape, canvas)
     clean, base = _small(original, size), _small(picture, size)
     mask = torch.from_numpy(np.array(Image.fromarray(you.astype(np.uint8) * 255).resize(size[::-1], Image.NEAREST), np.float32) / 255.0)[None, None]
@@ -171,6 +179,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
         loss = 0.0
         for _ in range(looks):
             look, who, shrink = now, mask, None
+            eye = finders[0] if len(finders) == 1 else finders[int(rng.integers(0, len(finders)))]
             roll = rng.random()
             if not reframe:
                 uploaded = roll >= PLAIN_LOOKS
@@ -182,8 +191,8 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
             if uploaded:
                 look = T.upload(look, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
             if reframe and rng.random() < MOVED_LOOKS["other_shrink"]:
-                shrink = _another_shrink(rng)
-            score = finder.score(look) if shrink is None else finder.score_at(shrink(look))
+                shrink = _another_shrink(rng, eye.side)
+            score = eye.score(look) if shrink is None else eye.score_at(shrink(look))
             seen = F.interpolate(who, size=score.shape[-2:], mode="area")
             loss = loss + (F.relu(score + SURE) * seen).sum() / (seen.sum() + 1.0) / looks
         loss.backward()

@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(sys.argv[1]).resolve()
 HF, REMBG = "https://huggingface.co", "https://github.com/danielgatis/rembg/releases/download/v0.0.0"
 GOOGLE = "https://storage.googleapis.com/mediapipe-models/image_segmenter"
+DRIVE = "https://drive.usercontent.google.com/download?export=download&confirm=t&id="
 
 # folder: (repository, commit, the parts that are needed)
 CODE = {
@@ -27,6 +28,7 @@ CODE = {
     "sam2": ("facebookresearch/sam2", "2b90b9f5ceec907a1c18123530e92e794ad901a4", ("sam2/", "LICENSE")),
     "U-2-Net": ("xuebinqin/U-2-Net", "ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29",
                 ("model/", "test_data/test_human_images/", "LICENSE")),
+    "DIS": ("xuebinqin/DIS", "b6764e20381f6f42a70f83fa3324181529ed1403", ("IS-Net/models/isnet.py", "LICENSE")),
 }
 # weights that come inside those repositories: where they are, where they go, checksum
 INSIDE = [
@@ -36,9 +38,10 @@ INSIDE = [
 ]
 # file: (address, checksum)
 WEIGHTS = {
-    # the link in the makers' own README
-    "u2netp/u2netp.pth": ("https://drive.usercontent.google.com/download?id=1rbSTGKAE-MTxBYHd-51l2hMOQPT_7EPy&export=download&confirm=t",
-                          "sha256:e7567cde013fb64813973ce6e1ecc25a80c05c3ca7adbc5a54f3c3d90991b854"),
+    # the links in the makers' own READMEs
+    "u2netp/u2netp.pth": (DRIVE + "1rbSTGKAE-MTxBYHd-51l2hMOQPT_7EPy", "sha256:e7567cde013fb64813973ce6e1ecc25a80c05c3ca7adbc5a54f3c3d90991b854"),
+    "finders/u2net.pth": (DRIVE + "1ao1ovG1Qtx4b7EoskHXmi2E9rp5CHLcZ", "sha256:10025a17f49cd3208afc342b589890e402ee63123d6f2d289a4a0903695cce58"),
+    "finders/isnet-general-use.pth": (DRIVE + "1XHIzgTzY5BQHw140EDIgwIb53K659ENH", "sha256:9e1aafea58f0b55d0c35077e0ceade6ba1ba2bce372fd4f8f77215391f3fac13"),
     "efficientvit_sam/efficientvit_sam_l0.pt": (f"{HF}/mit-han-lab/efficientvit-sam/resolve/main/efficientvit_sam_l0.pt",
                                                 "sha256:c4f994b01a16d48bcf2fbbb089448cfbf58fae5811edfa8113c953b8b8cc64b8"),
     "sam2/sam2.1_hiera_tiny.pt": (f"{HF}/facebook/sam2.1-hiera-tiny/resolve/main/sam2.1_hiera_tiny.pt",

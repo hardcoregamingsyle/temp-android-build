@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Adds one version of the finder layer to a practised picture and asks every AI about the result.
+# NAME, PHOTO, LAYER (its settings; "none" = no layer) and TURN (a short name for this version) come from the workflow.
+set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=ignore OMP_NUM_THREADS=4
+case "$NAME$TURN" in *[!A-Za-z0-9_-]*|"") echo "odd name"; exit 1;; esac
+lscpu | grep -E "^Model name|^CPU\(s\)"
+OUT=../results/real
+RUN="$OUT/${NAME}_$TURN"
+cd engine
+at() { echo "=== $(date -u +%H:%M:%S) $*"; }
+mkdir -p "$RUN"
+cp "$OUT/$NAME/results.json" "$RUN/"
+if [ "$LAYER" = none ]; then
+  cp "$OUT/$NAME/photo${PHOTO}_protected.png" "$RUN/"
+else
+  at "finder layer: $LAYER"
+  # shellcheck disable=SC2086
+  python -u tests/finder_layer.py "$PHOTO" "$RUN/photo${PHOTO}_protected.png" \
+    "base=$OUT/$NAME/photo${PHOTO}_protected.png" threads=4 judge=1 $LAYER
+fi
+at "main-subject AIs and Google's phone models"
+python -u tests/finders_exam.py "$RUN" threads=4
+at "all cut-out questions"
+python -u tests/rejudge.py "$RUN" threads=4
+at "result"
+python tests/tally_runs.py "$OUT" "${NAME}_$TURN"
+python tests/tally_runs.py "$OUT" "${NAME}_$TURN" bar=0.4 | tail -n 1
+at "over"

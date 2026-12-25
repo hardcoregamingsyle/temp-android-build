@@ -17,14 +17,21 @@ STD = (0.229, 0.224, 0.225)
 class Finder(Segmenter):
     name = "u2netp"
     prompted = False
+    side = 320  # it reads every photo squashed to this square
+    mean, std = MEAN, STD
 
-    def __init__(self):
-        super().__init__()
+    def build(self):
+        """The model, and the last layer before its answer is squashed to 0..1."""
         use_code("U-2-Net")
         from model.u2net import U2NETP
 
-        self.net = U2NETP(3, 1)
-        self.net.load_state_dict(load_state(WEIGHTS / "u2netp" / "u2netp.pth"))
+        net = U2NETP(3, 1)
+        net.load_state_dict(load_state(WEIGHTS / "u2netp" / "u2netp.pth"))
+        return net, net.outconv
+
+    def __init__(self):
+        super().__init__()
+        self.net, last = self.build()
         self.net.eval()
         for p in self.parameters():
             p.requires_grad_(False)
@@ -32,30 +39,25 @@ class Finder(Segmenter):
         # (no slope to follow) exactly where it is most sure it sees you. So the
         # raw score is taken from the layer just before the squashing.
         self._raw = None
-        self.net.outconv.register_forward_hook(self._keep)
+        last.register_forward_hook(self._keep)
 
     def _keep(self, module, inputs, output):
         self._raw = output
 
     def _run(self, x):
         h, w = photo_extent(x)
-        photo = resize(x[..., :h, :w], (320, 320))  # it squashes the photo to a square
-        photo = photo / photo.amax().clamp(min=1e-3)
-        mean = photo.new_tensor(MEAN).view(1, 3, 1, 1)
-        std = photo.new_tensor(STD).view(1, 3, 1, 1)
-        self.net((photo - mean) / std)
-        return self._raw, (h, w)
+        return self.score_at(resize(x[..., :h, :w], (self.side, self.side))), (h, w)
 
     def score(self, photo):
         """The raw score for a photo given on its own (no canvas round it, any size),
-        at the model's own 320 x 320. Borders in the picture are part of the picture."""
-        return self.score_at(resize(photo, (320, 320)))
+        at the model's own size. Borders in the picture are part of the picture."""
+        return self.score_at(resize(photo, (self.side, self.side)))
 
     def score_at(self, small):
         """The raw score for a photo that is already at the size the model is to read it at."""
         small = small / small.amax().clamp(min=1e-3)
-        mean = small.new_tensor(MEAN).view(1, 3, 1, 1)
-        std = small.new_tensor(STD).view(1, 3, 1, 1)
+        mean = small.new_tensor(self.mean).view(1, 3, 1, 1)
+        std = small.new_tensor(self.std).view(1, 3, 1, 1)
         self.net((small - mean) / std)
         return self._raw
 

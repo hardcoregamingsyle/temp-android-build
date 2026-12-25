@@ -1,0 +1,82 @@
+name: one noise run
+
+on:
+  workflow_call:
+    inputs:
+      name: {type: string, required: true}
+      photo: {type: number, required: true}
+      team: {type: string, required: true}
+      steps: {type: number, required: true}
+      more: {type: string, default: ''}
+      layers: {type: string, required: true}
+      # number of an earlier run that already holds the practised picture: only judge
+      from: {type: string, default: ''}
+      untouched_run: {type: string, default: ''}
+
+jobs:
+  practise:
+    if: inputs.from == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - name: Practise
+        run: bash ci/practise.sh
+        env:
+          NAME: ${{ inputs.name }}
+          PHOTO: ${{ inputs.photo }}
+          TEAM: ${{ inputs.team }}
+          STEPS: ${{ inputs.steps }}
+          MORE: ${{ inputs.more }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: practised-${{ inputs.name }}
+          path: results/real/
+          retention-days: 5
+
+  judge:
+    needs: practise
+    if: ${{ !cancelled() && (needs.practise.result == 'success' || needs.practise.result == 'skipped') }}
+    name: ${{ matrix.version.turn }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.layers) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - name: The practised picture
+        uses: actions/download-artifact@v8
+        with:
+          name: practised-${{ inputs.name }}
+          path: results/real
+          run-id: ${{ inputs.from || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: The untouched photo's answers
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: untouched-photo${{ inputs.photo }}
+          path: results/real
+          run-id: ${{ inputs.untouched_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Finder layer and judging
+        run: bash ci/judge.sh
+        env:
+          NAME: ${{ inputs.name }}
+          PHOTO: ${{ inputs.photo }}
+          TURN: ${{ matrix.version.turn }}
+          LAYER: ${{ matrix.version.layer }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: judged-${{ inputs.name }}_${{ matrix.version.turn }}
+          path: results/real/
+          retention-days: 5

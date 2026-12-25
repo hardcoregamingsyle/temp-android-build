@@ -68,8 +68,9 @@ def main():
             from finders_exam import tally
 
             found = tally(json.loads(kept.read_text()), json.loads(eyes.read_text()))
-            print("      main-subject AIs (33 travels), plain | stretched: " + ", ".join(
-                f"{name} {c['plain'][0]}/{c['plain'][1]} | {c['stretched'][0]}/{c['stretched'][1]}" for name, c in found.items()))
+            met = json.loads((run / "results.json").read_text()).get("finders practised", ["u2netp"])
+            print("      main-subject AIs (33 travels, * never met), plain | stretched: " + ", ".join(
+                f"{'' if name in met or 'practised' in name else '*'}{name} {c['plain'][0]}/{c['plain'][1]} | {c['stretched'][0]}/{c['stretched'][1]}" for name, c in found.items()))
         taps, old = run / "phone_tap.json", folder / f"_phone_tap_unprotected_photo{done['photo']}.json"
         if taps.exists() and old.exists():
             from finders_exam import tap_tally

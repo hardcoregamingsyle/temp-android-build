@@ -120,7 +120,8 @@ def main():
     cutter = None
     start = time.time()
     for run in runs:
-        photo = int(json.loads((run / "results.json").read_text()).get("photo", 1))
+        notes = json.loads((run / "results.json").read_text())
+        photo = int(notes.get("photo", 1))
         img = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
         you = outline(photo, img, run.parent)
         if cutter is None and (can_tap or set(names) & set(PHONE_FINDERS)):  # Google's: set up on the first untouched photo
@@ -143,6 +144,8 @@ def main():
         (run / "finders.json").write_text(json.dumps(after))
         print(f"{run.name}, photo {photo}: good outlines still made / made from the untouched photo, {len(R.BATTERY)} travels, {time.time() - start:.0f}s", flush=True)
         for name, counts in tally(before, after).items():
+            if name in notes.get("finders practised", ()):
+                name += " (practised)"
             print(f"    {name:20s} plain {counts['plain'][0]:2d} / {counts['plain'][1]:2d}    stretched {counts['stretched'][0]:2d} / {counts['stretched'][1]:2d}", flush=True)
         if cutter:
             old = run.parent / f"_phone_tap_unprotected_photo{photo}.json"
