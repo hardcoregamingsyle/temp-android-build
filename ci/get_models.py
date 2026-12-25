@@ -35,7 +35,7 @@ INSIDE = [
      "sha256:e7567cde013fb64813973ce6e1ecc25a80c05c3ca7adbc5a54f3c3d90991b854"),
     ("code/MobileSAM/weights/mobile_sam.pt", None, "sha256:6dbb90523a35330fedd7f1d3dfc66f995213d81b29a5ca8108dbcdd4e37d6c2f"),
 ]
-# file: (address, checksum; Meta puts the start of the sha256 of its first SAM into the file's name)
+# file: (address, checksum)
 WEIGHTS = {
     "efficientvit_sam/efficientvit_sam_l0.pt": (f"{HF}/mit-han-lab/efficientvit-sam/resolve/main/efficientvit_sam_l0.pt",
                                                 "sha256:c4f994b01a16d48bcf2fbbb089448cfbf58fae5811edfa8113c953b8b8cc64b8"),
@@ -43,7 +43,8 @@ WEIGHTS = {
                                   "sha256:7402e0d864fa82708a20fbd15bc84245c2f26dff0eb43a4b5b93452deb34be69"),
     "sam2/sam2.1_hiera_base_plus.pt": (f"{HF}/facebook/sam2.1-hiera-base-plus/resolve/main/sam2.1_hiera_base_plus.pt",
                                        "sha256:a2345aede8715ab1d5d31b4a509fb160c5a4af1970f199d9054ccfb746c004c5"),
-    "sam/sam_vit_b_01ec64.pth": ("https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth", "sha256:01ec64"),
+    "sam/sam_vit_b_01ec64.pth": ("https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth",
+                                 "sha256:ec2df62732614e57411cdcf32a23ffdf28910380d03139ee0f4fcbe91eb8c912"),
     "finders_onnx/u2net.onnx": (f"{REMBG}/u2net.onnx", "md5:60024c5c889badc19c04ad937298a77b"),
     "finders_onnx/u2net_human_seg.onnx": (f"{REMBG}/u2net_human_seg.onnx", "md5:c09ddc2e0104f800e3e1bb4652583d1f"),
     "finders_onnx/silueta.onnx": (f"{REMBG}/silueta.onnx", "md5:55e59e0d8062d2f5d013f4725ee84782"),
