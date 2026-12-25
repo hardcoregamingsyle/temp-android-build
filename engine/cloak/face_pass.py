@@ -6,9 +6,10 @@ the edits photos go through on their way (another size, JPEG, blur, filters, a m
 
 Recognisers look at a face as a 112 to 160 pixel picture, however big the photo is, so finer
 noise than that is wasted: the layer is drawn on a grid of about that size and stretched
-smoothly over the face. Where skin is smooth it may move a pixel by `plain` steps of 255 at
-most, on eyes, lips, beard and hair (which hide more) by up to `limit`; colour has a limit of
-its own (`tint`), because eyes are poor at seeing small colour changes.
+smoothly over the face. Where skin is smooth it may change a pixel's brightness by `plain` steps
+of 255 at most, on eyes, lips, beard and hair (which hide more) by up to `limit`. Colour has a
+limit of its own (`tint`, for each of the two colour channels of a JPEG; red may move 1.4 times
+and blue 1.8 times that far), because eyes are poor at seeing small colour changes.
 
 Experimental: what was measured is in results/research/round1_screening.md. Not used by the app.
 """
@@ -21,7 +22,7 @@ from PIL import Image
 
 from . import transforms as T
 from .perturbation import busy_map
-from .real.faces import fit
+from .real.faces import fit, mirrored, moved, points_of
 
 AROUND = 1.7  # the part of the picture that is worked on, in face cut-outs
 EDGE = 10.0  # the layer fades out over this many units (of the 112 a face cut-out measures) at the rim of the cut-out
@@ -52,8 +53,8 @@ def _share(points, shape):
     return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
 
 
-def _look(x, points, rng):
-    """The face as the next tool may get it: uploaded, blurred, filtered, mirrored; and points found a little off."""
+def _look(x, row, rng):
+    """The face as the next tool may get it: uploaded, blurred, filtered, mirrored; and found a little off."""
     p = torch.from_numpy(rng.random(T.P_LEN).astype(np.float32))
     roll = rng.random()
     if roll < 0.65:
@@ -62,22 +63,28 @@ def _look(x, points, rng):
         x = T.gaussian_blur(x, 0.3 + 1.5 * float(p[0]))
     if rng.random() < 0.3:
         x = T.color(x, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
-    points = np.array(points, np.float64)
+    row = np.array(row, np.float64)
     if rng.random() < 0.3:
-        x = x.flip(-1)
-        points[:, 0] = x.shape[-1] - 1 - points[:, 0]
-        points = points[[1, 0, 2, 4, 3]]
-    span = float(np.linalg.norm(points[0] - points[1]))
-    return x.clamp(0, 1), points + rng.normal(0.0, 0.025 * span, points.shape)
+        x, row = x.flip(-1), mirrored(row, x.shape[-1])
+    row[4:14] += rng.normal(0.0, 0.025 * float(np.hypot(row[4] - row[6], row[5] - row[7])), 10)
+    row[:4] += rng.normal(0.0, 0.04, 4) * [row[2], row[3], row[2], row[3]]
+    return x.clamp(0, 1), row
 
 
-def practise(original, picture, points, readers, steps=300, limit=10.0, plain=5.0, tint=8.0, fine=1.0, looks=1, lr=0.12, seed=0,
+def _way(reader, rng):
+    """One of the ways this recogniser may be handed the face."""
+    if "box" in reader.ways and rng.random() < 0.4:
+        return "box"
+    return "single" if rng.random() < 0.45 else "careful"
+
+
+def practise(original, picture, row, readers, steps=300, limit=10.0, plain=5.0, tint=8.0, fine=1.0, looks=1, lr=0.12, seed=0,
              goal=-1.0, progress=None):
     """`picture` with the face layer added (uint8, same size).
 
     original  the untouched photo: whose face it really is
     picture   what the layer is added to
-    points    the five points of the face, in picture pixels (cloak.real.faces.FaceSpotter)
+    row       where the face is (box and five points, in picture pixels: cloak.real.faces.FaceSpotter)
     readers   the recognisers to practise on
     limit, plain, tint   how far brightness may move where the face is busy / smooth, and colour (steps of 255)
     fine      how fine the layer's grid is: 1 = as fine as a 112 pixel cut-out of the face
@@ -85,41 +92,44 @@ def practise(original, picture, points, readers, steps=300, limit=10.0, plain=5.
     """
     if original.shape != picture.shape:
         raise ValueError("the photo and the picture must have the same size")
-    top, bottom, left, right = _square(points, original.shape[:2])
+    top, bottom, left, right = _square(points_of(row), original.shape[:2])
     clean, base = _tensor(original[top:bottom, left:right]), _tensor(picture[top:bottom, left:right])
-    here = np.asarray(points, np.float64) - [left, top]
+    here = moved(row, -left, -top)
     h, w = clean.shape[-2:]
-    share = torch.from_numpy(_share(here, (h, w)))[None, None]
-    with torch.no_grad():
-        busy = busy_map(clean)
+    share = torch.from_numpy(_share(points_of(here), (h, w)))[None, None]
+    per = 1.0 / float(np.sqrt(np.linalg.det(fit(points_of(here))[:, :2])))  # picture pixels per unit of the 112 pixel cut-out
+    with torch.no_grad():  # what is busy is judged at the same size for every face, however big it is in the picture
+        small = F.interpolate(clean, size=(max(24, round(h / per)), max(24, round(w / per))), mode="bilinear", align_corners=False, antialias=True)
+        busy = F.interpolate(busy_map(small), size=(h, w), mode="bilinear", align_corners=False)
         light = (plain + (limit - plain) * busy) * share / 255.0
         colour = torch.full_like(light, tint / 255.0) * share
-    cell = max(1.0, 1.0 / (float(np.sqrt(np.linalg.det(fit(here)[:, :2]))) * fine))  # picture pixels per grid cell
+    cell = max(1.0, per / fine)  # picture pixels per grid cell
     grid = (max(4, round(h / cell)), max(4, round(w / cell)))
     rng = np.random.default_rng(seed)
     raw = torch.from_numpy(rng.normal(0.0, 0.3, (1, 3, *grid)).astype(np.float32)).requires_grad_(True)
     opt = torch.optim.Adam([raw], lr=lr)
     slow = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps, eta_min=lr * 0.1)
-    with torch.no_grad():  # the real code: the untouched face, read the plain way
-        real = [r.code(clean, here) for r in readers]
+    with torch.no_grad():  # the real codes: the untouched face, read each way
+        real = [{way: r.code(clean, here, way) for way in r.ways} for r in readers]
 
     def layer():
         y, cb, cr = torch.tanh(F.interpolate(raw, size=(h, w), mode="bicubic", align_corners=False)).split(1, 1)
         y, cb, cr = y * light, cb * colour, cr * colour
         return torch.cat([y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb], 1)
 
-    likeness = [1.0] * len(readers)
+    likeness = None
     for step in range(1, steps + 1):
         opt.zero_grad()
         now = (base + layer()).clamp(0, 1)
         total = 0.0
         for _ in range(looks):
             look, found = _look(now, here, rng)
-            wide, smooth = float(rng.uniform(0.94, 1.10)), bool(rng.random() < 0.6)
-            each = torch.stack([(r.code(look, found, wide, smooth) * real[i]).sum() for i, r in enumerate(readers)])
+            wide, ways = float(rng.uniform(0.94, 1.10)), [_way(r, rng) for r in readers]
+            each = torch.stack([(r.code(look, found, way, wide) * real[i][way]).sum() for i, (r, way) in enumerate(zip(readers, ways))])
             pushed = each.clamp(min=goal)
             total = total + (0.5 * pushed.mean() + 0.5 * pushed.max()) / looks
-            likeness = [0.9 * a + 0.1 * float(b) for a, b in zip(likeness, each)]
+            now_like = [float(v) for v in each]
+            likeness = now_like if likeness is None else [0.9 * a + 0.1 * b for a, b in zip(likeness, now_like)]
         total.backward()
         opt.step()
         slow.step()
@@ -132,9 +142,17 @@ def practise(original, picture, points, readers, steps=300, limit=10.0, plain=5.
     return np.clip(np.rint(out), 0, 255).astype(np.uint8)
 
 
-def side_by_side(original, protected, points, height=520):
+def change(original, protected, row):
+    """(dB, average change of a channel) inside the face cut-out only, where the layer is."""
+    share = _share(points_of(row), original.shape[:2])[..., None]
+    off = protected.astype(np.float64) - original
+    whole = 3.0 * share.sum()
+    return float(10 * np.log10(255.0**2 / max(float((off**2 * share).sum() / whole), 1e-9))), float((np.abs(off) * share).sum() / whole)
+
+
+def side_by_side(original, protected, row, height=520):
     """A picture of the face before and after, for people to look at."""
-    top, bottom, left, right = _square(points, original.shape[:2])
+    top, bottom, left, right = _square(points_of(row), original.shape[:2])
     parts = [Image.fromarray(p[top:bottom, left:right]) for p in (original, protected)]
     parts = [p.resize((max(1, round(p.width * height / p.height)), height), Image.LANCZOS) for p in parts]
     page = Image.new("RGB", (sum(p.width for p in parts) + 8, height), "white")

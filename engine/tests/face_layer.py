@@ -5,17 +5,24 @@
 
 For every photo: practises the face layer (cloak/face_pass.py) on the named recognisers, then
 asks EVERY recogniser (cloak/real/faces.py), after each of the battery's 33 travels, how alike
-the face code is to the one of the untouched photo. The face is searched anew in every edited
-picture, as a real tool does; where none is found the points of the untouched photo after the
-same edit are used, so "not found" never counts as a success. A recogniser that was not
-practised on is "never-met".
+the face code is to the one of the untouched photo.
 
-This is the hardest case for the noise: the code is compared with the very same photo.
-`strangers` is how alike the codes of DIFFERENT people's faces in the sample photos are.
+Every recogniser reads each picture in all its ways (the face shrunk by picking single pixels or
+by averaging, FaceNet also from a plain box), once at the points found anew in the edited
+protected picture, as a real tool does, and once at the points of the untouched photo after the
+same edit (so that noise which merely pushes the points aside earns nothing, and neither does a
+face that is not found). THE READING THAT IS WORST FOR YOU COUNTS: the highest likeness.
 
-Writes <out>/<name>_photo<N>/: photoN_protected.png, results.json, faces.json
-([travel, recogniser, likeness, likeness of the untouched photo after the same travel, face found?])
-and before_after.png. practise=none judges the picture from `on=` (or the untouched photo) as it is.
+    practised   the noise practised on it
+    relative    not practised on, but by the same maker as a practised one
+    stranger    another maker altogether: the only fair test of "unseen"
+
+The code is compared with the very same photo, the hardest case for the noise. `strangers`
+is how alike the codes of DIFFERENT people in the sample photos are.
+
+Writes <out>/<name>_photo<N>/: photoN_protected.png, results.json, before_after.png and faces.json
+([travel, recogniser, way, points ("found" or "same"), likeness, likeness of the untouched photo
+after the same travel]). practise=none judges the picture from `on=` (or the untouched photo) as it is.
 """
 from __future__ import annotations
 
@@ -49,7 +56,7 @@ def middle(row):
 
 
 class Panel:
-    """Every recogniser, asked the same question."""
+    """Every recogniser, asked the same question in all its ways."""
 
     def __init__(self):
         self.spot = faces.FaceSpotter()
@@ -58,37 +65,49 @@ class Panel:
         self.same = {r.name: r.same for r in [*self.readers, self.sface]}
 
     def codes(self, rgb, row):
+        """{(recogniser, way): code}"""
         x = torch.from_numpy(rgb.astype(np.float32) / 255.0).permute(2, 0, 1)[None]
         with torch.no_grad():
-            out = {r.name: r.code(x, faces.points_of(row), smooth=False)[0].numpy() for r in self.readers}
-        out["sface"] = self.sface.code_of(rgb, row)
+            out = {(r.name, way): r.code(x, row, way)[0].numpy() for r in self.readers for way in r.ways}
+        out["sface", "its own"] = self.sface.code_of(rgb, row)
         return out
 
 
-def exam(panel, img, picture, you):
-    row = panel.spot(img)
-    real = panel.codes(img, row)
-    out = []
+def exam(panel, img, row, picture, you):
+    real, out, lost = panel.codes(img, row), [], []
     for travel in R.BATTERY:
         plain, prot = edited(img, travel, you), edited(picture, travel, you)
         there = panel.spot(plain)
         if there is None:
+            lost.append(travel)
             continue
-        found = panel.spot(prot, near=middle(there))
-        before, after = panel.codes(plain, there), panel.codes(prot, there if found is None else found)
-        out += [[travel, n, float(after[n] @ real[n]), float(before[n] @ real[n]), found is not None] for n in panel.same]
-    return out
+        before, found = panel.codes(plain, there), panel.spot(prot, near=middle(there))
+        for points, where in (("found", found), ("same", there)):
+            if where is not None:
+                out += [[travel, *key, points, float(code @ real[key]), float(before[key] @ real[key])] for key, code in panel.codes(prot, where).items()]
+    return out, lost
 
 
 def tally(rows, same, practised):
-    """One line per recogniser: after how many travels it still says "same person", of those where it does for the untouched photo."""
-    lines = []
+    """One line per recogniser: after how many travels it still says "same person" in ANY of its readings, of
+    those where it does so for the untouched photo; and the same for its readings at the found points only."""
+    lines, families = [], {faces.family(n) for n in practised}
     for name in same:
-        mine = [r for r in rows if r[1] == name and r[3] >= same[name]]
-        if mine:
-            still = sum(r[2] >= same[name] for r in mine)
-            lines.append(f"    {name:14s} {'practised' if name in practised else 'never-met'}  still you after {still:2d} / {len(mine):2d}   "
-                         f"likeness {np.mean([r[2] for r in mine]):+.2f} (untouched {np.mean([r[3] for r in mine]):+.2f}, bar {same[name]:.2f})")
+        kind = "practised" if name in practised else "relative" if faces.family(name) in families else "stranger"
+        now, was, seen = {}, {}, {}
+        for travel, reader, _, points, after, before in rows:
+            if reader == name:
+                now[travel] = max(now.get(travel, -1.0), after)
+                was[travel] = max(was.get(travel, -1.0), before)
+                if points == "found":
+                    seen[travel] = max(seen.get(travel, -1.0), after)
+        good = [t for t in now if was[t] >= same[name]]
+        if not good:
+            lines.append(f"    {name:14s} {kind:9s}  does not know you even in the untouched photo")
+            continue
+        lines.append(f"    {name:14s} {kind:9s}  still you after {sum(now[t] >= same[name] for t in good):2d} / {len(good):2d}  "
+                     f"(at the points it finds itself {sum(seen.get(t, -1.0) >= same[name] for t in good):2d})  "
+                     f"likeness {np.mean([now[t] for t in good]):+.2f}, untouched {np.mean([was[t] for t in good]):+.2f}, bar {same[name]:.2f}")
     return lines
 
 
@@ -108,25 +127,26 @@ def main():
     pictures = {n: R.load_photo(R.SAMPLES / R.PHOTOS[n - 1]) for n in range(1, len(R.PHOTOS) + 1)}
     rows = {n: panel.spot(img) for n, img in pictures.items()}
     codes = {n: panel.codes(pictures[n], row) for n, row in rows.items() if row is not None}
-    strangers = {k: [float(codes[a][k] @ codes[b][k]) for a in codes for b in codes if a < b] for k in panel.same}
-    print("faces found in photos", list(codes), "| strangers' likeness, highest:", {k: round(max(v), 2) for k, v in strangers.items()}, flush=True)
+    pairs = [(a, b) for a in codes for b in codes if a < b]
+    strangers = {k: [max(float(codes[a][key] @ codes[b][key]) for key in codes[a] if key[0] == k) for a, b in pairs] for k in panel.same}
+    print(f"faces found in photos {list(codes)} | likeness of different people, highest of {len(pairs)} pairs:", {k: round(max(v), 2) for k, v in strangers.items()}, flush=True)
     for photo in (int(n) for n in extra["photos"].split(",")):
         img, row = pictures[photo], rows[photo]
         if row is None:
             print(f"photo {photo}: no face found, skipped", flush=True)
             continue
         base = img if "on" not in extra else np.array(Image.open(Path(extra["on"]) / f"photo{photo}_protected.png").convert("RGB"))
-        points, start = faces.points_of(row), time.time()
+        start = time.time()
 
         def progress(step, steps, likeness):
             if step in (1, 10, 50) or step % 100 == 0:
                 print(f"  photo {photo} step {step}/{steps}: likeness {[round(v, 2) for v in likeness]}, {time.time() - start:.0f}s", flush=True)
 
-        protected = face_pass.practise(img, base, points, team, progress=progress, **settings) if team else base
+        protected = face_pass.practise(img, base, row, team, progress=progress, **settings) if team else base
         folder = out / f"{extra['name']}_photo{photo}"
         folder.mkdir(parents=True, exist_ok=True)
         Image.fromarray(protected).save(folder / f"photo{photo}_protected.png")
-        face_pass.side_by_side(img, protected, points).save(folder / "before_after.png")
+        face_pass.side_by_side(img, protected, row).save(folder / "before_after.png")
         person = R.PROJECT / "results" / "real" / f"_person_photo{photo}.png"
         if person.exists():
             you = np.asarray(Image.open(person).convert("L")) > 0
@@ -134,16 +154,15 @@ def main():
             you = np.zeros(img.shape[:2], bool)
             x, y, w, h = (int(v) for v in row[:4])
             you[max(0, y - h // 3) :, max(0, x - w) : x + 2 * w] = True
-        judged = exam(panel, img, protected, you)
-        top, bottom, left, right = face_pass._square(points, img.shape[:2])
-        off = protected[top:bottom, left:right].astype(float) - img[top:bottom, left:right]
-        notes = {"photo": photo, "practised": names, "settings": settings, "face width": float(row[2]), "photo size": list(img.shape[:2]),
-                 "psnr on the face": float(10 * np.log10(255.0**2 / max(np.mean(off**2), 1e-9))), "average change on the face": float(np.abs(off).mean()),
-                 "strangers": strangers, "bars": panel.same}
+        judged, lost = exam(panel, img, row, protected, you)
+        db, average = face_pass.change(img, protected, row)
+        missed = {r[0] for r in judged} - {r[0] for r in judged if r[3] == "found"}
+        notes = {"photo": photo, "practised": names, "settings": settings, "face width": float(row[2]), "photo size": list(img.shape[:2]), "psnr on the face": db,
+                 "average change on the face": average, "strangers": strangers, "bars": panel.same, "no face even untouched": lost, "face not found": sorted(missed)}
         (folder / "results.json").write_text(json.dumps(notes, indent=1))
         (folder / "faces.json").write_text(json.dumps(judged))
-        print(f"{folder.name}: face {row[2]:.0f} px wide, {notes['psnr on the face']:.1f} dB there, average change {notes['average change on the face']:.2f}, "
-              f"face not found after {len({r[0] for r in judged if not r[4]})} travels, {time.time() - begin:.0f}s", flush=True)
+        print(f"{folder.name}: face {row[2]:.0f} px wide, {db:.1f} dB on it, average change {average:.2f}; judged after {len(R.BATTERY) - len(lost)} of {len(R.BATTERY)} travels, "
+              f"face not found after {len(missed)}; {time.time() - begin:.0f}s", flush=True)
         print("\n".join(tally(judged, panel.same, names)), flush=True)
 
 

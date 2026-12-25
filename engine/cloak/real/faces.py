@@ -7,8 +7,9 @@ yours. Face search works with the same codes.
 
 Openly licensed recognisers to practise the noise on, and to judge it with:
 
-    sphere20 sphere36 mobile2 mobile3s mobile3l   github.com/yakhyo/face-recognition (MIT), trained the
-                                                  way ArcFace, the usual one in face-swap tools, is trained
+    sphere20 sphere36 mobile2 mobile3s mobile3l   github.com/yakhyo/face-recognition (MIT); the same kind as
+                                                  ArcFace, the usual one in face-swap tools (same cut-out,
+                                                  same sort of training); all five come from one maker
     facenet_vgg facenet_casia                     github.com/timesler/facenet-pytorch (MIT)
     sface                                         OpenCV's own (Apache-2.0); judge only, read by OpenCV itself
 
@@ -70,6 +71,14 @@ def cut_face(x, points, side=112, wide=1.0, smooth=True):
     return F.grid_sample(x, grid, mode="bilinear", padding_mode="zeros", align_corners=False)
 
 
+def cut_box(x, row, side):
+    """The face as FaceNet's makers cut it: the detector's box, not levelled, squeezed to a square (smoothed)."""
+    h, w = x.shape[-2:]
+    left, top = int(min(max(row[0], 0), w - 8)), int(min(max(row[1], 0), h - 8))
+    right, bottom = int(max(left + 8, min(w, row[0] + row[2]))), int(max(top + 8, min(h, row[1] + row[3])))
+    return F.interpolate(x[..., top:bottom, left:right], size=(side, side), mode="bilinear", align_corners=False, antialias=True).clamp(0, 1)
+
+
 class FaceSpotter:
     """Finds faces and their five points (YuNet, MIT licence, 0.2 MB), through OpenCV."""
 
@@ -107,11 +116,29 @@ def points_of(row):
     return np.asarray(row[4:14], np.float64).reshape(5, 2)
 
 
+def moved(row, dx, dy):
+    """The same face in a picture whose corner lies elsewhere."""
+    row = np.array(row, np.float64)
+    row[[0, 4, 6, 8, 10, 12]] += dx
+    row[[1, 5, 7, 9, 11, 13]] += dy
+    return row
+
+
+def mirrored(row, width):
+    row = np.array(row, np.float64)
+    points = points_of(row).copy()
+    points[:, 0] = width - points[:, 0]
+    row[0] = width - row[0] - row[2]
+    row[4:14] = points[[1, 0, 2, 4, 3]].ravel()
+    return row
+
+
 class Reader(nn.Module):
     """One recogniser. `same`: from which likeness of two codes (1 = identical, about 0 = strangers) its
     makers call them the same person."""
 
     side, same = 112, 0.35
+    ways = ("single", "careful")  # how the face is shrunk: single pixels picked out, or neighbours averaged first
 
     def __init__(self, name, net):
         super().__init__()
@@ -122,12 +149,14 @@ class Reader(nn.Module):
     def read(self, face):
         return self.net(face * 2.0 - 1.0)
 
-    def code(self, x, points, wide=1.0, smooth=True):
-        return F.normalize(self.read(cut_face(x, points, self.side, wide, smooth)), dim=1)
+    def code(self, x, row, way="careful", wide=1.0):
+        face = cut_box(x, row, self.side) if way == "box" else cut_face(x, points_of(row), self.side, wide, way == "careful")
+        return F.normalize(self.read(face), dim=1)
 
 
 class FaceNet(Reader):
     side, same = 160, 0.40  # its makers compare distances: 1.1 apart, which is a likeness of 0.395
+    ways = ("single", "careful", "box")  # "box" is nearest to how its makers cut faces (their own finder is another one)
 
     def read(self, face):
         return self.net((face * 255.0 - 127.5) / 128.0)
@@ -170,6 +199,11 @@ FILES = {
     "facenet_vgg": "20180402-114759-vggface2.pt", "facenet_casia": "20180408-102900-casia-webface.pt",
     "sface": "face_recognition_sface_2021dec.onnx",
 }
+
+
+def family(name):
+    """Recognisers of one maker: what works on one says little about the others being fooled "unseen"."""
+    return "facenet" if name.startswith("facenet") else "sface" if name == "sface" else "arcface-like"
 
 
 def readers(names):
