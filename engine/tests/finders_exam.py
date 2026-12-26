@@ -39,6 +39,7 @@ sys.path.insert(0, str(HERE))
 import run_real as R  # noqa: E402
 from cloak.memory import held  # noqa: E402
 from cloak.real.judges import PHONE_FINDERS, PhoneTap, finders_here, judge, known_finders, phone_judges_here  # noqa: E402
+from cloak.real.makers import MARKS, standing  # noqa: E402, F401
 from cloak.verify import edit  # noqa: E402
 
 GOOD = 0.6
@@ -68,26 +69,6 @@ def exam(looks, name, answer):
         wide = valid & ((sure - low) / max(high - low, 1e-6) > 0.5)
         rows.append([travel, name, float((plain & real).sum() / real.sum()), match(plain, real), match(wide, real)])
     return rows
-
-
-# Which finders have something in common: their makers, or the ready-made reader they start from. "Never met" is only
-# said of one that shares neither with a practised one: silueta is a shrunken copy of u2net and falls with it, which
-# made an earlier "never met" number look too good.
-MAKERS = {name: maker for maker, names in {
-    "U-2-Net and its successors": ("u2netp", "u2net", "silueta", "u2net_human", "isnet", "ormbg"),
-    "Google": ("g_selfie", "g_parts", "g_deeplab", "g_touch", "google tap"),
-    "torchvision": ("lraspp", "deeplab_mobile", "deeplab_r50"),
-    "start from Swin": ("inspyrenet", "ben2", "birefnet"),
-    "start from DINOv2": ("eomt", "rfdetr"),
-}.items() for name in names}
-MARKS = {"met": "", "related": "~", "never met": "*"}
-
-
-def standing(name, practised):
-    """How a finder stands to those a picture was practised on: "met", "related" (see MAKERS) or "never met"."""
-    if name in practised:
-        return "met"
-    return "related" if name in MAKERS and MAKERS[name] in {MAKERS.get(p) for p in practised} else "never met"
 
 
 def met_finders(notes):

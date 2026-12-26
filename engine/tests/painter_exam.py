@@ -38,8 +38,8 @@ import painter_train as P  # noqa: E402
 import run_real as R  # noqa: E402
 from cloak import painter  # noqa: E402
 from cloak.real.judges import PHONE_FINDERS, judge  # noqa: E402
+from cloak.real.makers import standing  # noqa: E402
 from cloak.verify import edit, predict_all  # noqa: E402
-from finders_exam import standing  # noqa: E402
 
 GOOD = 0.6
 TRAVELS = "nothing,app upload,jpeg 50,half size,heavy denoise"

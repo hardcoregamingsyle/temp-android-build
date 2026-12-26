@@ -37,7 +37,7 @@ import torch
 from PIL import Image
 
 from ..memory import give_back
-from . import crowd
+from . import crowd, strangers
 from .base import WEIGHTS, RealSam, load_state, photo_extent, use_code
 from .mobile_sam import MobileSam
 from .sam2_tiny import Sam2Tiny
@@ -176,7 +176,7 @@ def judge(name, x, real, threads=2):
         return OwnFinder()
     if name in PHONE_FINDERS:
         return PhoneFinder(name, x, real)
-    return OnnxFinder(name, threads) if name in FINDERS else CrowdFinder(name)
+    return OnnxFinder(name, threads) if name in FINDERS else StrangeFinder(name) if name in strangers.JUDGES else CrowdFinder(name)
 
 
 def _photo(x):
@@ -247,6 +247,20 @@ class CrowdFinder:
 
     def __init__(self, name):
         self.name, self.eye = name, crowd.JUDGES[name]()
+
+    def answer(self, x):
+        return _spread(self.eye.sure(_photo(x)), x)
+
+    def close(self):
+        self.eye = None
+        give_back()
+
+
+class StrangeFinder:
+    """One of strangers.py's: nothing the noise is practised on is related to it."""
+
+    def __init__(self, name):
+        self.name, self.eye = name, strangers.JUDGES[name]()
 
     def answer(self, x):
         return _spread(self.eye.sure(_photo(x)), x)
