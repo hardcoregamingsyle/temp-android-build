@@ -1,6 +1,7 @@
 """Writes down one look of a small AI at a photo, there and back, as an .onnx file: what the phone runs (app/native/spot.c).
 
-    python spot_export.py <folder> mobilesam,efficientsam,sam2,efficientvit,u2netp [check] [whole]
+    python spot_export.py <folder> mobilesam,efficientsam,sam2,efficientvit,u2netp [asked=1] [check] [whole] [halves]
+    python spot_export.py <folder> <recipe file>                                    (its words ais, asked, scraps and drown count)
 
 A cut-out AI reads a piece of the photo, a finder of people all of it. What goes in: the picture with noise and the one
 without (1 x 3 x side x side, 0..1) and, for some, where the piece lies ("at", in 32nds of the photo). What comes out: "way",
@@ -8,6 +9,9 @@ which way every pixel should go; "goal", how far the noise is from its goal (clo
 "found", where it saw people in the picture without noise. PyTorch itself writes the list of steps, way back included; here
 each step becomes a step of the file, whatever does not depend on the inputs is worked out beforehand, and the weights are
 kept in half precision (whole: in full). halves: the large products are worked out in half precision too.
+asked=1: a cut-out AI is also asked for the person (spot_ask.py); then the file wants to know where to click ("clicks", "boxes",
+in shares of the AI's square) and where the person and the photo are ("who", in cells). scraps=1: it should answer with a scrap.
+drown=0: only the questions count, and the picture without noise is not needed.
 check: the usual runner does the file, and both must give the same.
 """
 from __future__ import annotations
@@ -26,6 +30,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
+import spot_ask as A  # noqa: E402
 from cloak.real import pieces  # noqa: E402
 from cloak.real.base import drowned  # noqa: E402
 from cloak.real.hard import finder_team  # noqa: E402
@@ -405,7 +410,7 @@ def _places(sam):
     return None
 
 
-def look_of(name, centred=1.0, loud=1.0):
+def look_of(name, centred=1.0, loud=1.0, asked=0, scraps=0, drown=1.0):
     """One look of an AI as a function of tensors alone, and what is needed to write it down. loud: the way back comes so many
     times larger (half precision knows no very small numbers)."""
     if name not in R.MODELS:
@@ -423,7 +428,7 @@ def look_of(name, centred=1.0, loud=1.0):
 
         for p in eye.net.parameters() if hasattr(eye.net, "parameters") else ():
             p.requires_grad_(False)
-        return look, dict(side=eye.side, kind="whole", ends=("way", "goal", "found"), place=None)
+        return look, dict(side=eye.side, kind="whole", ends=("way", "goal", "found"), place=None, wants=("noised", "clean"))
     sam = Pieces(Pointed(R.MODELS[name](), seed=1, face=True)).sam
     side = sam.input_size
     sam._read = lambda y, live: sam._reading(y, (side, side))
@@ -439,9 +444,28 @@ def look_of(name, centred=1.0, loud=1.0):
         sam._seen = None
         return found
 
-    def lying(noised, clean, place):
-        pieces._own_places = lambda whole, at, side, scale: place
-        return look(noised, clean)
+    answers = A.asker(sam) if asked else None
+
+    def asking(noised, clicks, boxes, who, clean=None):
+        before = None if clean is None else inner(clean)
+        sam._seen = None
+        enc = sam._encoded(noised)
+        found = sam.feature_maps(enc)
+        got, counts = answers(enc, clicks, boxes)
+        goals = [(1.0, A.away_from(got.float(), counts, who, clicks, boxes, bool(scraps)))]
+        if clean is not None:
+            goals.append((drown, drowned([v.float() for v in found], before, [v.detach().mean((2, 3), keepdim=True) for v in found], centred)))
+        pull = [0.0] * len(found)
+        for weight, goal in goals:  # each of them equally loud
+            ways = torch.autograd.grad(goal, found, retain_graph=True)
+            size = sum((w * w).sum() for w in ways).sqrt() + 1e-20
+            pull = [p + weight * w / size for p, w in zip(pull, ways)]
+        (way,) = torch.autograd.grad(sum((p.detach() * f).sum() for p, f in zip(pull, found)) * loud, noised)
+        return way, goals[0][1]
+
+    def lying(*given):
+        pieces._own_places = lambda whole, at, side, scale: given[-1]
+        return seen(*given[:-1])
 
     def look(noised, clean):
         found, before = inner(noised), inner(clean)
@@ -449,23 +473,38 @@ def look_of(name, centred=1.0, loud=1.0):
         (way,) = torch.autograd.grad(goal * loud, noised)
         return way, goal
 
-    return lying if given else look, dict(side=side, kind="stretched" if sam.stretched else "piece", ends=("way", "goal"), place=given)
+    if not asked:
+        seen, wants = look, ("noised", "clean")
+    elif drown:
+        seen, wants = (lambda noised, clean, clicks, boxes, who: asking(noised, clicks, boxes, who, clean)), ("noised", "clean", "clicks", "boxes", "who")
+    else:
+        seen, wants = asking, ("noised", "clicks", "boxes", "who")
+    return lying if given else seen, dict(side=side, kind="stretched" if sam.stretched else "piece", ends=("way", "goal"), place=given, wants=wants)
 
 
 def main():
-    folder, names, further = Path(sys.argv[1]), sys.argv[2].split(","), sys.argv[3:]
+    folder, names, further = Path(sys.argv[1]), sys.argv[2].split(","), [a for a in sys.argv[3:] if "=" not in a]
+    words = dict(a.split("=") for a in sys.argv[3:] if "=" in a)
+    if Path(sys.argv[2]).is_file():
+        words = {**dict(w.split("=") for w in Path(sys.argv[2]).read_text().strip().split(";")), **words}
+        names = words["ais"].split("+")
+    goals = {k: kind(words[k]) for k, kind in (("asked", int), ("scraps", int), ("drown", float)) if k in words}
     folder.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(3)
     torch.manual_seed(0)
     for name in names:
         began = time.time()
-        look, how = look_of(name, loud=4096.0 if "halves" in further else 1.0)
+        look, how = look_of(name, loud=4096.0 if "halves" in further else 1.0, **goals)
         side, given = how["side"], how["place"]
         clean = F.interpolate(torch.rand(1, 3, side // 13, side // 13), size=(side, side), mode="bicubic").clamp(0, 1)
         noised = (clean + 0.06 * torch.randn_like(clean)).clamp(0, 1).requires_grad_(True)
         at = (3, 11)
-        examples, words = [noised, clean] + ([given[0](*at)] if given else []), ["noised", "clean"] + (["place"] if given else [])
-        sheet, feeds, ends = written(look, examples, words, how["ends"], {"place": given[1]} if given else None)
+        across = (torch.arange(A.CELLS) + 0.5) / A.CELLS
+        person = ((across[None] - 0.5).square() / 0.05 + (across[:, None] - 0.5).square() / 0.12 < 1).float()
+        samples = {"noised": noised, "clean": clean, "clicks": 0.4 + 0.2 * torch.rand(A.CLICKS, 2), "boxes": torch.tensor([[0.28, 0.16, 0.72, 0.84], [0.25, 0.12, 0.74, 0.88]]),
+                 "who": torch.stack([person, (across[None] < 0.9).float().expand(A.CELLS, -1)])[None]}
+        examples = [samples[k] for k in how["wants"]] + ([given[0](*at)] if given else [])
+        sheet, feeds, ends = written(look, examples, [*how["wants"]] + (["place"] if given else []), how["ends"], {"place": given[1]} if given else None)
         data, count = packed(sheet, feeds, ends, "whole" not in further, {"look": f"{how['kind']} {side}"}, ("MatMul", "Gemm", "Conv") if "halves" in further else ())
         file = folder / f"look_{name}.onnx"
         file.write_bytes(data)
@@ -478,7 +517,7 @@ def main():
             began = time.time()
             net = onnxruntime.InferenceSession(str(file), options, providers=["CPUExecutionProvider"])
             ready, took = time.time() - began, []
-            put = {"noised": noised.detach().numpy(), "clean": clean.numpy(), **({"at": np.array(at)} if given else {})}
+            put = {**{k: samples[k].detach().numpy() for k in how["wants"]}, **({"at": np.array(at)} if given else {})}
             for _ in range(3):
                 began = time.time()
                 got = net.run(list(how["ends"]), put)

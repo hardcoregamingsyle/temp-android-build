@@ -76,6 +76,7 @@ jobs:
           REPO: ${{ github.repository }}
           PAINTERS: ${{ inputs.painters }}
         run: |
+          mkdir -p made
           jq -r '.[] | [.name, .run] | @tsv' <<< "$PAINTERS" | while IFS=$'\t' read -r name run; do
             case "$name$run" in *[!A-Za-z0-9_-]*|"") echo "odd name"; exit 1;; esac
             gh run download "$run" --repo "$REPO" --name "painter-$name" --dir "made/$name" < /dev/null
