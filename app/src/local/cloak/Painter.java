@@ -1,5 +1,6 @@
 package local.cloak;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.graphics.Bitmap;
 
@@ -7,6 +8,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -30,6 +34,8 @@ final class Painter {
     private static final int NO_MEMORY = 2;
     private static final int STOPPED = 4;
     private static final String FOLDER = "looks/";
+    // Phones with less memory than this leave out the AIs the recipe names after "small=".
+    private static final long SMALL = 3300L * 1000 * 1000;
 
     // One photo at a time, whoever asks, in the order they came. It guards what follows.
     private static final ReentrantLock TURN = new ReentrantLock(true);
@@ -75,8 +81,7 @@ final class Painter {
             throw new PlainException("This photo is too narrow to work on.");
         }
         if (said == NO_MEMORY) {
-            throw new PlainException("The phone has too little memory free for this. "
-                    + "Close other apps and try again.");
+            throw tooLittleMemory();
         }
         if (said != FINE) {
             throw cannotStart();
@@ -111,20 +116,28 @@ final class Painter {
         if (next == 0) {
             throw cannotStart();
         }
+        int said = FINE;
         boolean fine = false;
         try {
             StringBuilder rest = new StringBuilder();
             String[] names = new String[0];
+            List<String> spared = Collections.emptyList();
             for (String word : text(context, FOLDER + "recipe.txt").trim().split(";")) {
                 if (word.startsWith("ais=")) {
                     names = word.substring(4).split("\\+");
+                } else if (word.startsWith("small=")) {
+                    spared = Arrays.asList(word.substring(6).split("\\+"));
                 } else {
                     rest.append(rest.length() == 0 ? "" : ";").append(word);
                 }
             }
+            boolean little = little(context);
             fine = names.length > 0;
             for (String name : names) {
-                fine = fine && add(next, context.getAssets(), FOLDER + "look_" + name + ".onnx");
+                if (fine && !(little && spared.contains(name))) {
+                    said = add(next, context.getAssets(), FOLDER + "look_" + name + ".onnx");
+                    fine = said == FINE;
+                }
             }
             recipe = rest.toString();
         } finally {
@@ -133,13 +146,28 @@ final class Painter {
             }
         }
         if (!fine) {
-            throw cannotStart();
+            throw said == NO_MEMORY ? tooLittleMemory() : cannotStart();
         }
         spot = next;
     }
 
+    /** A phone that cannot give one app much memory. */
+    private static boolean little(Context context) {
+        if (!android.os.Process.is64Bit()) {
+            return true;
+        }
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
+        return memory.totalMem < SMALL;
+    }
+
+    private static PlainException tooLittleMemory() {
+        return PlainException.later("The phone has too little memory free for this. "
+                + "Close other apps and try again.");
+    }
+
     private static PlainException cannotStart() {
-        return new PlainException("Cloak could not start its noise maker. Restart the phone. "
+        return PlainException.later("Cloak could not start its noise maker. Restart the phone. "
                 + "If that does not help, install the app again.");
     }
 
@@ -161,7 +189,7 @@ final class Painter {
 
     private static native long open();
 
-    private static native boolean add(long spot, android.content.res.AssetManager assets, String name);
+    private static native int add(long spot, android.content.res.AssetManager assets, String name);
 
     private static native void close(long spot);
 

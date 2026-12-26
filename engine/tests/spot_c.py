@@ -45,6 +45,7 @@ class Engine:
     def __init__(self, words, threads=None):
         how = dict(word.split("=", 1) for word in words.split(";"))
         self.lib, folder, self.met = library(how.pop("c")), Path(how.pop("in")), how.pop("ais").split("+")
+        self.loud = float(how.pop("loud", 1.0))  # (the app's strong setting turns the noise up: this many times "more")
         self.recipe, self.took = Recipe(), []
         if not self.lib.spot_read(";".join(f"{k}={v}" for k, v in how.items()).encode(), self.recipe):
             raise ValueError(f"a word nobody knows in {words}")
@@ -60,7 +61,7 @@ class Engine:
         h, w = rgb.shape[:2]
         rgba = np.ascontiguousarray(np.concatenate([rgb, np.full((h, w, 1), 255, np.uint8)], 2))
         began = time.time()
-        answer = self.lib.spot_paint(self.spot, rgba, w, h, w * 4, more, seed, self.recipe, TOLD(told or (lambda who, done, all: 0)), None)
+        answer = self.lib.spot_paint(self.spot, rgba, w, h, w * 4, more * self.loud, seed, self.recipe, TOLD(told or (lambda who, done, all: 0)), None)
         self.took.append(time.time() - began)
         if answer:
             raise RuntimeError(f"{SAYS.get(answer, answer)}: {self.lib.spot_why(self.spot).decode()}")

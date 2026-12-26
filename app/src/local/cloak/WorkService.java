@@ -125,6 +125,7 @@ public final class WorkService extends Service {
             problem = "";
             told = false;
             made.clear();
+            tellLost(context);
         }
         Intent intent = new Intent(context, WorkService.class);
         intent.putExtra("strength", strength.name());
@@ -146,14 +147,30 @@ public final class WorkService extends Service {
             }
             all += photos.size();
             batch++;
+            Prefs prefs = new Prefs(context);
+            prefs.setOwed(prefs.owed() + photos.size());
         } catch (RuntimeException e) {
             problem = "The phone did not let the work start. Open Cloak and try again.";
         }
         changed();
     }
 
+    /** Photos picked before that the phone ended the app over, before they were done: said once. Main thread. */
+    static void tellLost(Context context) {
+        Prefs prefs = new Prefs(context);
+        int lost = prefs.owed();
+        if (busy() || lost <= 0) {
+            return;
+        }
+        prefs.setOwed(0);
+        problem = "The phone closed Cloak before " + Words.photos(lost) + (lost == 1 ? " was" : " were")
+                + " protected. Pick " + (lost == 1 ? "it" : "them") + " again.";
+        changed();
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        latest = startId; // the newest start may end it, also the one of the Stop button
         if (intent != null && STOP.equals(intent.getAction())) { // the button in the message
             stop();
             if (!busy()) {
@@ -161,7 +178,6 @@ public final class WorkService extends Service {
             }
             return START_NOT_STICKY;
         }
-        latest = startId;
         startForeground(Notices.WORKING,
                 Notices.working(this, over, Math.max(1, all), steps(), left()),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -247,6 +263,8 @@ public final class WorkService extends Service {
     }
 
     private void finished(Uri copy, String trouble) {
+        Prefs prefs = new Prefs(this);
+        prefs.setOwed(Math.max(0, prefs.owed() - 1));
         over++;
         part = 0;
         if (copy != null) {
@@ -288,9 +306,9 @@ public final class WorkService extends Service {
         if (busy()) {
             stopped = batch;
             failed = all - made.size();
-            problem = "The phone allows this work only for a few hours a day. "
-                    + "Open Cloak tomorrow and pick them again.";
+            problem = "The phone stopped this work after a few hours. Open Cloak and pick the rest again.";
             told = true;
+            new Prefs(this).setOwed(0); // they are told here
             Notices.ready(this, made.size(), failed, problem);
             changed();
         }

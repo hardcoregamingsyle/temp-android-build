@@ -6,11 +6,17 @@ on:
   workflow_dispatch:
     inputs:
       painter_run:
-        description: 'number of the run of "fast" whose painter is asked about'
-        required: true
+        description: 'number of the run of "fast" whose painter is asked about (leave empty with spots)'
+        default: ''
       painter:
         description: 'its name there'
-        required: true
+        default: ''
+      spots:
+        description: 'or noise worked out on the spot, as <name>:<recipe>; c=../libspot.so;in=../looks;<recipe> runs the phone code'
+        default: ''
+      phone:
+        description: 'a recipe whose looks are written down for the phone code (app = app/recipe.txt)'
+        default: ''
       photos:
         description: 'photos in all'
         default: '12'
@@ -38,7 +44,17 @@ jobs:
           people: true
           crowd: true
       - run: python3 ci/get_describers.py models
+      - name: The phone's own code
+        if: inputs.phone != ''
+        run: |
+          bash ci/spot_lib.sh
+          if [ "$PHONE" = app ]; then cp app/recipe.txt phone.txt; else printf '%s' "$PHONE" > phone.txt; fi
+          cd engine && python -u tests/spot_export.py ../looks ../phone.txt
+        env:
+          PHONE: ${{ inputs.phone }}
+          PYTHONWARNINGS: ignore
       - uses: actions/download-artifact@v8
+        if: inputs.painter_run != ''
         with:
           name: painter-${{ inputs.painter }}
           path: made
@@ -49,12 +65,15 @@ jobs:
           PHOTOS: ${{ inputs.photos }}
       - name: Ask them
         run: |
-          case "$NAME" in *[!A-Za-z0-9_-]*|"") echo "odd name"; exit 1;; esac
+          if [ -z "$SPOTS" ]; then
+            case "$NAME" in *[!A-Za-z0-9_-]*|"") echo "odd name"; exit 1;; esac
+          fi
           cd engine
           python -u tests/painter_masks.py ../exam threads=4
-          python -u tests/reader_exam.py ../exam ../out "painters=$NAME:../made/painter.pt" "photos=$PHOTOS" "more=$MORE" "travels=$TRAVELS" threads=4
+          python -u tests/reader_exam.py ../exam ../out "painters=${SPOTS:-$NAME:../made/painter.pt}" "photos=$PHOTOS" "more=$MORE" "travels=$TRAVELS" threads=4
         env:
           NAME: ${{ inputs.painter }}
+          SPOTS: ${{ inputs.spots }}
           PHOTOS: ${{ inputs.photos }}
           MORE: ${{ inputs.more }}
           TRAVELS: ${{ inputs.travels }}
@@ -62,6 +81,6 @@ jobs:
           OMP_NUM_THREADS: "4"
       - uses: actions/upload-artifact@v7
         with:
-          name: describe-${{ inputs.painter }}
+          name: describe-${{ inputs.painter || 'phone' }}
           path: out/
           retention-days: 10

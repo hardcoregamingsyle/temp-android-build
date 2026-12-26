@@ -521,12 +521,20 @@ def main():
         words = {**dict(w.split("=") for w in Path(sys.argv[2]).read_text().strip().split(";")), **words}
         names = words["ais"].split("+")
     goals = {k: kind(words[k]) for k, kind in (("asked", int), ("scraps", int), ("drown", float)) if k in words}
+    guided = float(words.get("guide", 0)) > 0
+    finders = [n for n in names if n not in R.MODELS]
+    if guided and names[0] not in finders:
+        raise SystemExit("guide=1: the first AI has to be one that finds people by itself")
+    taking_turns = [n for i, n in enumerate(names) if n in finders and not (guided and i == 0)]
+    if taking_turns and (goals.get("asked") or goals.get("scraps") or goals.get("drown", 1.0) == 0 or "fdrown" in words):
+        raise SystemExit(f"{taking_turns} take turns, and a finder's look on the phone only drowns its inner picture: asked, scraps, drown=0 and fdrown "
+                         "would be quietly left out there (make it the guide, or drop these words)")
     folder.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(3)
     torch.manual_seed(0)
     for i, name in enumerate(names):
         began = time.time()
-        look, how = look_of(name, loud=4096.0 if "halves" in further else 1.0, guide=i == 0 and float(words.get("guide", 0)) > 0, **goals)
+        look, how = look_of(name, loud=4096.0 if "halves" in further else 1.0, guide=i == 0 and guided, **goals)
         side, given = how["side"], how["place"]
         clean = F.interpolate(torch.rand(1, 3, side // 13, side // 13), size=(side, side), mode="bicubic").clamp(0, 1)
         noised = (clean + 0.06 * torch.randn_like(clean)).clamp(0, 1).requires_grad_(True)

@@ -119,7 +119,7 @@ def like_torch(lib):
             continue
         else:
             loose = False
-        right = F.interpolate(part, size=(f["seen_h"], f["seen_w"]), mode="bicubic", antialias=True).clamp(0, 1)
+        right = F.interpolate(part, size=(f["seen_h"], f["seen_w"]), mode="bilinear", antialias=True).clamp(0, 1)
         right = (right.flip(-1) if f["mirrored"] else right)[0].numpy()
         far = np.abs(seen[:, : f["seen_h"], : f["seen_w"]] - right).mean()
         if not loose:
@@ -152,7 +152,14 @@ def main():
         engine = Engine(f"c={sys.argv[1]};in={sys.argv[2]};ais={name};looks=8")
         ready = time.time() - began
         times = [time.time()]
-        done = engine.paint(photo, 1.0, 5, lambda who, k, all: times.append(time.time()) or 0)
+        try:
+            done = engine.paint(photo, 1.0, 5, lambda who, k, all: times.append(time.time()) or 0)
+        except RuntimeError as e:
+            if "no AI here makes noise" not in str(e):
+                raise
+            print(f"{name}: ready in {ready:.1f} s, it only says where people are", flush=True)
+            engine.close()
+            continue
         far = done.astype(int) - photo
         print(f"{name}: ready in {ready:.1f} s, a look takes {np.median(np.diff(times[1:])):.2f} s, the photo {engine.took[0]:.1f} s; noise {10 * np.log10(255**2 / np.square(far).mean()):.1f} dB, at most {np.abs(far).max()} of 255", flush=True)
         if np.abs(far).max() > 17 or not far.any():

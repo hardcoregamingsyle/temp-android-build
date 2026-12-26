@@ -14,17 +14,19 @@ JNIEXPORT jlong JNICALL Java_local_cloak_Painter_open(JNIEnv *env, jclass type) 
     return (jlong)(intptr_t)spot_open(cores < 1 ? 1 : cores > 64 ? 64 : (int)cores);
 }
 
-/* One AI, out of the app's own files. */
-JNIEXPORT jboolean JNICALL Java_local_cloak_Painter_add(JNIEnv *env, jclass type, jlong s, jobject assets, jstring name) {
+/* One AI, out of the app's own files; says one of the numbers of spot.h. */
+JNIEXPORT jint JNICALL Java_local_cloak_Painter_add(JNIEnv *env, jclass type, jlong s, jobject assets, jstring name) {
     (void)type;
     const char *file = (*env)->GetStringUTFChars(env, name, NULL);
-    if (!file) return JNI_FALSE;
+    if (!file) return SPOT_NO_MEMORY;
     AAsset *a = AAssetManager_open(AAssetManager_fromJava(env, assets), file, AASSET_MODE_BUFFER);
     (*env)->ReleaseStringUTFChars(env, name, file);
-    const void *bytes = a ? AAsset_getBuffer(a) : NULL;
-    int fine = bytes && spot_add(SPOT(s), bytes, (size_t)AAsset_getLength64(a));
-    if (a) AAsset_close(a);
-    return fine ? JNI_TRUE : JNI_FALSE;
+    if (!a) return SPOT_BROKEN;
+    const void *bytes = AAsset_getBuffer(a);
+    int said = !bytes ? SPOT_NO_MEMORY : spot_add(SPOT(s), bytes, (size_t)AAsset_getLength64(a)) ? SPOT_FINE
+        : spot_short_of_memory(SPOT(s)) ? SPOT_NO_MEMORY : SPOT_BROKEN;
+    AAsset_close(a);
+    return said;
 }
 
 JNIEXPORT void JNICALL Java_local_cloak_Painter_close(JNIEnv *env, jclass type, jlong s) {

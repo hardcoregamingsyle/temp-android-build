@@ -49,6 +49,7 @@ public class MainActivity extends Activity {
     private static final int PICK = 1;
     private static final int ASK_NOTIFY = 2;
     private static final int ASK_GALLERY = 3;
+    private static final int KEEP_RUNNING = 4;
     private static final int MOST_AT_ONCE = 100; // that is already hours of work
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -57,6 +58,7 @@ public class MainActivity extends Activity {
 
     private Prefs prefs;
     private String shown = ""; // the list as it is on the screen
+    private boolean lostSight; // new photos were to be protected, but Cloak may not see them any more
 
     private final Runnable redraw = new Runnable() {
         @Override
@@ -94,10 +96,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        if (prefs.since() > 0 && !NewPhotos.allowed(this)) { // the phone or its owner took the right away
+            NewPhotos.turnOff(this);
+            ((Switch) findViewById(R.id.by_itself)).setChecked(false);
+            lostSight = true;
+        }
         WorkService.setListener(redraw);
         gone.clear();
         shown = "";
         render();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        WorkService.tellLost(this); // here: after what the photo picker brought back was taken
     }
 
     @Override
@@ -198,8 +211,38 @@ public class MainActivity extends Activity {
     }
 
     private void turnOn() {
+        lostSight = false;
         NewPhotos.turnOn(this);
         askForMessages();
+        keepRunning();
+        render();
+    }
+
+    /** Phones switch off what an app not opened for months does, unless told not to. Said once. */
+    private void keepRunning() {
+        if (Build.VERSION.SDK_INT < 30 || prefs.toldToKeepRunning()
+                || getPackageManager().isAutoRevokeWhitelisted()) {
+            return;
+        }
+        prefs.setToldToKeepRunning();
+        final Intent settings = new Intent(Build.VERSION.SDK_INT >= 31
+                ? Settings.ACTION_APPLICATION_DETAILS_SETTINGS : Intent.ACTION_AUTO_REVOKE_PERMISSIONS,
+                Uri.fromParts("package", getPackageName(), null));
+        new AlertDialog.Builder(this)
+                .setMessage("Phones pause apps that nobody opens for a few months. So that new photos stay "
+                        + "protected, turn off the setting about unused apps on the next screen.")
+                .setPositiveButton("Open", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            startActivityForResult(settings, KEEP_RUNNING);
+                        } catch (ActivityNotFoundException ignored) {
+                            // This phone has no such screen.
+                        }
+                    }
+                })
+                .setNegativeButton("Not now", null)
+                .show();
     }
 
     @Override
@@ -240,6 +283,10 @@ public class MainActivity extends Activity {
         }
         if (WorkService.problem().length() > 0) {
             status.append(status.length() > 0 ? "\n" : "").append(WorkService.problem());
+        }
+        if (lostSight) {
+            status.append(status.length() > 0 ? "\n" : "")
+                    .append("New photos are no longer protected: Cloak may not see them. Turn the switch on again.");
         }
         TextView line = findViewById(R.id.status);
         line.setText(status);

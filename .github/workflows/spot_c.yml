@@ -38,8 +38,10 @@ jobs:
       - run: |
           cd engine
           for ai in ${AIS//,/ }; do
+            # what a cut-out AI is asked does not go for a finder: its look only drowns its inner picture
+            case "$ai" in mobilesam|efficientsam|sam2|efficientvit) how="$(echo "$GOALS" | sed -E 's/(^| )guide=[^ ]*//g')";; *) case " $GOALS " in *" guide=1 "*) how=guide=1;; *) how="";; esac;; esac
             # shellcheck disable=SC2086
-            python -u tests/spot_export.py ../looks "$ai" check "$HALF" $GOALS 2> said.txt || { echo "$ai: NOT WRITTEN: $(tail -n 1 said.txt)"; [ -n "$ONLY" ] || exit 1; }
+            python -u tests/spot_export.py ../looks "$ai" check "$HALF" $how 2> said.txt || { echo "$ai: NOT WRITTEN: $(tail -n 1 said.txt)"; [ -n "$ONLY" ] || exit 1; }
           done
           [ -z "$ONLY" ] || exit 0
           cd .. && bash ci/spot_lib.sh -DSPOT_TEST && cd engine/tests

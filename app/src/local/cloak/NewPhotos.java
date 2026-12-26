@@ -36,6 +36,7 @@ public final class NewPhotos extends JobService {
     private static final Uri GALLERY = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
     private static final Object LOCK = new Object(); // one round at a time
     private static final int MOST_TRIES = 3;
+    private static final int MOST_TROUBLES = 12; // hours of trying, when it is the phone that cannot
     private static final long LATER = 20 * 60 * 1000L; // what did not work is tried again then
     private static final long SOON = 5 * 1000L; // the phone stops such work after ten minutes: go on
     private static final long WHOLE_TURN = 9 * 60 * 1000L; // who had that long and was not done, is slow
@@ -74,6 +75,7 @@ public final class NewPhotos extends JobService {
     static void turnOff(Context context) {
         new Prefs(context).setSince(0);
         context.getSystemService(JobScheduler.class).cancel(JOB);
+        Notices.clear(context, Notices.WAITING); // nothing is tried again any more
     }
 
     /** The app was opened or updated, or the phone restarted: look for new photos, then watch on. */
@@ -140,6 +142,7 @@ public final class NewPhotos extends JobService {
                     } else {
                         jobFinished(params, false);
                     }
+                    Painter.rest(); // last: giving back takes a while, and new photos are watched for already
                 }
             }
         }).start();
@@ -157,15 +160,18 @@ public final class NewPhotos extends JobService {
         synchronized (LOCK) {
             working = true;
             final Prefs prefs = new Prefs(app);
+            final long[] begunAt = {0}; // when the work on the photo in hand began, not the waiting for it
             Painter.Progress progress = new Painter.Progress() {
                 @Override
                 public boolean stop(int over, int looks) {
+                    if (looks == 0) { // another photo is in hand still
+                        begunAt[0] = SystemClock.elapsedRealtime();
+                    }
                     return stop || prefs.since() == 0 || !plugged(app);
                 }
             };
             int done = 0;
             int failed = 0;
-            String problem = "";
             boolean left = false;
             Set<Long> begun = new HashSet<Long>(); // in this round: what fails waits for the next
             try {
@@ -190,27 +196,42 @@ public final class NewPhotos extends JobService {
                         int tries = prefs.addTry(id);
                         String words = "It took too long, or something went wrong. "
                                 + "Open Cloak and pick the photo there.";
-                        long begunAt = SystemClock.elapsedRealtime();
+                        begunAt[0] = SystemClock.elapsedRealtime();
                         boolean fine = false;
                         if (tries <= MOST_TRIES) {
+                            Strength strength = prefs.strength();
+                            if (tries > 1 && strength == Strength.STRONG) {
+                                strength = Strength.NORMAL; // four times the work may never fit into a turn
+                            }
                             try {
-                                Uri copy = Photos.protect(app, photo, prefs.strength(), progress);
+                                Uri copy = Photos.protect(app, photo, strength, progress);
                                 prefs.addMade(new Prefs.Made(copy.toString(),
                                         System.currentTimeMillis() / 1000));
+                                prefs.clearTroubles();
                                 fine = true;
                                 done++;
                             } catch (Painter.Stopped e) {
                                 // Not the photo's fault, unless it had all the time there is.
-                                if (SystemClock.elapsedRealtime() - begunAt < WHOLE_TURN) {
+                                if (SystemClock.elapsedRealtime() - begunAt[0] < WHOLE_TURN) {
                                     prefs.forgetTries(id);
                                 }
                                 return CUT_SHORT;
                             } catch (Exception e) {
                                 words = PlainException.words(e);
-                                if (e instanceof PlainException && ((PlainException) e).full) {
+                                PlainException why = e instanceof PlainException ? (PlainException) e : null;
+                                if (why != null && why.full) {
                                     prefs.forgetTries(id); // not this photo's fault
                                     Notices.waiting(app, words);
                                     return NO_ROOM;
+                                }
+                                if (why != null && why.later) { // the phone, not the photo: wait
+                                    if (prefs.addTrouble(id) < MOST_TROUBLES) {
+                                        prefs.forgetTries(id);
+                                        Notices.waiting(app, words);
+                                        return NO_ROOM;
+                                    }
+                                    prefs.clearTroubles();
+                                    tries = MOST_TRIES; // for hours now: say so, and go on to the others
                                 }
                             }
                         }
@@ -220,7 +241,7 @@ public final class NewPhotos extends JobService {
                                 continue;
                             }
                             failed++;
-                            problem = words;
+                            Notices.ready(app, 0, 1, words); // at once: the phone may end the app any moment
                         }
                         seen.add(id);
                         prefs.setSeen(seen);
@@ -232,10 +253,11 @@ public final class NewPhotos extends JobService {
                     }
                 }
             } finally {
-                Painter.rest();
                 working = false;
+                if (done > 0) {
+                    Notices.ready(app, done, 0, "");
+                }
                 if (done + failed > 0) {
-                    Notices.ready(app, done, failed, problem);
                     WorkService.changed();
                 }
             }

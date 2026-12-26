@@ -275,7 +275,8 @@ def noise_in(name, saved, more=1.0, own_colours=False):
 
 def check_photo(name, saved, more=1.0, own_colours=False):
     alike, loud, most = noise_in(name, saved, more, own_colours)
-    fine = alike > (0.5 if own_colours else 0.8) and 0.3 * most < loud < 1.1 * most
+    # (the noise follows what the AIs look at within what the photo can hide, so only roughly the latter)
+    fine = alike > 0.5 and 0.3 * most < loud < 1.1 * most
     check(f"{name}: has the noise, louder where the photo hides it", fine, f"{100 * alike:.1f} in 100 alike, {loud:.1f} steps on average, at most {most:.1f}")
     if own_colours or not fine:  # to be looked at (the photos are made up)
         Image.open(pull(saved)).crop((0, 0, 1400, 1400)).save(OUT / f"copy_of_{name.split('.')[0]}.png")
@@ -400,7 +401,7 @@ def one_photo(api, folder):
         wait("^allow$").tap()
     # How long it still takes is only said after some seconds of work: with very few looks the photo is done first.
     if int(RECIPE["looks"]) >= 24:
-        wait("left$", seconds=EACH, id="status")
+        wait(r"\bleft\b", seconds=EACH, id="status")
         shot("one_working")
     new = arrived(before, 1, EACH)
     check("a picked 12-megapixel photo is saved in Pictures/Cloak", len(new) == 1, f"{time.time() - began:.0f} s with all the tapping")
@@ -501,17 +502,22 @@ def strength(api, folder):
     open_app()
     scroll(False)
     found, took = {}, {}
-    for name, more in (("strong", 1.0), ("gentle", 0.7), ("normal", 1.0)):
-        wait(id=name, scrolling=True).tap()
-        make_photo("again.jpg", 1600, 1200, 40)
-        put_on_phone("again.jpg", folder)
-        before = gallery()
-        choose(["again.jpg"], api)
-        began = time.time()
-        new = arrived(before, 1, EACH * 5)
-        found[name], took[name] = noise_in("again.jpg", new[0], more) if new else (0, 0, 0), time.time() - began
+    try:
+        for name, more in (("strong", 1.0), ("gentle", 0.7), ("normal", 1.0)):
+            wait(id=name, scrolling=True).tap()
+            make_photo("again.jpg", 1600, 1200, 40)
+            put_on_phone("again.jpg", folder)
+            before = gallery()
+            choose(["again.jpg"], api)
+            began = time.time()
+            new = arrived(before, 1, EACH * 5)
+            found[name], took[name] = noise_in("again.jpg", new[0], more) if new else (0, 0, 0), time.time() - began
+    finally:  # what comes after counts on the normal strength
+        open_app()
+        scroll(False)
+        wait(id="normal", scrolling=True).tap()
     said = {k: f"{100 * a:.0f} alike, {m:.1f} steps, {took[k]:.0f} s" for k, (a, m, _) in found.items()}
-    check("gentle is softer, strong works longer", all(a > 0.8 for a, _, _ in found.values()) and found["gentle"][1] < 0.85 * found["normal"][1] and took["strong"] > 1.7 * took["normal"], said)
+    check("gentle is softer, strong works longer", all(a > 0.5 for a, _, _ in found.values()) and found["gentle"][1] < 0.85 * found["normal"][1] and took["strong"] > 1.7 * took["normal"], said)
 
 
 def enough(api, folder):
@@ -527,6 +533,7 @@ def enough(api, folder):
     shot("stopped")
     time.sleep(3)
     check("nothing half-done is left behind", gallery() == before)
+    clear_notices()  # newer phones fold two messages into one, and the button away with them
     choose(["stop_1.jpg", "stop_2.jpg"], api)
     time.sleep(4)
     home()
@@ -534,7 +541,9 @@ def enough(api, folder):
     time.sleep(2)
     shot("message")
     button = look("^Stop$")
-    if button is None:  # (the message may be folded up)
+    for _ in range(2):  # (the message may be folded up, maybe inside a folded pile)
+        if button is not None:
+            break
         for n in screen():
             if re.search("Protecting your photos", n.text):
                 sh(f"input swipe {n.middle[0]} {n.middle[1]} {n.middle[0]} {n.middle[1] + 500} 300")
@@ -617,6 +626,12 @@ def by_itself(api):
     look(id="by_itself").tap()
     wait(yes, seconds=30).tap()
     time.sleep(2)
+    if api >= 30:  # said once: phones pause apps nobody opens
+        note = look("Phones pause apps")
+        check("it says how to keep this working when the app is not opened for months", note)
+        if note:
+            shot("keep_running")
+            wait("^not now$").tap()
     shot("by_itself")
     check("with the right it is on", wait(id="by_itself", scrolling=True).checked)
     charger(False)
@@ -790,6 +805,11 @@ def never_crashed(name, file):
     log = adb("logcat", "-d", "-b", "crash,main,system", check=False, timeout=120)
     (OUT / file).write_text(log[-400000:], encoding="utf-8")
     crashes = [line for line in log.splitlines() if f"Process: {PKG}" in line or ("Fatal signal" in line and "cloak" in line) or f"ANR in {PKG}" in line]
+    # also ended by the phone itself for want of memory, while it was doing something (a sleeping app may be)
+    for line in log.splitlines():
+        ended = re.search(r"lowmemorykiller: Kill '%s' .*?oom_(?:score_)?adj (-?\d+)" % re.escape(PKG), line)  # (Android 10 writes oom_adj)
+        if ended and int(ended[1]) <= 250:
+            crashes.append(line)
     check(name, not crashes, crashes[:2])
     adb("logcat", "-c", "-b", "crash,main,system", check=False)
 

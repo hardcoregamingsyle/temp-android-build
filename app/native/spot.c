@@ -121,9 +121,10 @@ static double cubic(double x) {
 }
 static double straight(double x) { x = fabs(x); return x < 1 ? 1 - x : 0; }
 
-/* soft: a smooth curve that also smooths what gets lost when a picture shrinks; mirrored: the last comes first */
+/* soft 1: a smooth curve (cubic) that also smooths what gets lost when a picture shrinks; soft 2: the same with straight
+ * lines, as the AIs' own code makes their pictures; 0: plain straight lines. mirrored: the last comes first */
 static int make_taps(taps *t, int old, int now, int soft, int mirrored) {
-    double scale = (double)old / now, wide = soft && scale > 1 ? scale : 1, reach = (soft ? 2 : 1) * wide;
+    double scale = (double)old / now, wide = soft && scale > 1 ? scale : 1, reach = (soft == 1 ? 2 : 1) * wide;
     *t = (taps){.most = (int)ceil(reach) * 2 + 1, .old = old, .now = now};
     t->from = malloc(sizeof(int) * (size_t)now); t->count = malloc(sizeof(int) * (size_t)now); t->w = malloc(sizeof(float) * (size_t)now * t->most);
     if (!t->from || !t->count || !t->w) return 0;
@@ -131,7 +132,7 @@ static int make_taps(taps *t, int old, int now, int soft, int mirrored) {
         double centre = (i + 0.5) * scale, sum = 0, v[t->most];
         int a = centre - reach + 0.5 < 0 ? 0 : (int)(centre - reach + 0.5), b = at_most((int)(centre + reach + 0.5), old), to = mirrored ? now - 1 - i : i;
         b = at_most(b, a + t->most);
-        for (int k = a; k < b; k++) sum += v[k - a] = soft ? cubic((k + 0.5 - centre) / wide) : straight((k + 0.5 - centre) / wide);
+        for (int k = a; k < b; k++) sum += v[k - a] = soft == 1 ? cubic((k + 0.5 - centre) / wide) : straight((k + 0.5 - centre) / wide);
         for (int k = a; k < b; k++) t->w[(size_t)to * t->most + k - a] = (float)(v[k - a] / sum);
         t->from[to] = a; t->count[to] = b - a;
     }
@@ -331,8 +332,8 @@ static void un_jpeg(jpeg *j) {
 enum { WHOLE, PIECE, STRETCHED }; /* it reads the whole photo; a piece in its own proportions; a piece of the photo pulled to a square */
 
 /* clean: it wants the picture without noise too; places: where the piece lies; asked: where to click; outline: where the
- * person is; finds: it also says where it saw people */
-typedef struct { OrtSession *net; int side, kind, clean, places, asked, outline, finds; } eye;
+ * person is; finds: it also says where it saw people; paints: it says which way the noise should go */
+typedef struct { OrtSession *net; int side, kind, clean, places, asked, outline, finds, paints; } eye;
 
 struct spot {
     const OrtApi *ort;
@@ -352,6 +353,7 @@ static int bad(spot *s, OrtStatus *status) {
 }
 
 const char *spot_why(const spot *s) { return s ? s->why : ""; }
+int spot_short_of_memory(const spot *s) { return s && (strstr(s->why, "Failed to allocate") || strstr(s->why, "bad_alloc")); }
 
 void spot_close(spot *s) {
     if (!s) return;
@@ -407,6 +409,7 @@ int spot_add(spot *s, const void *data, size_t size) {
                 if (!strcmp(name, "clicks")) e.asked = 1;
                 if (!strcmp(name, "who")) e.outline = 1;
                 if (!strcmp(name, "found")) e.finds = 1;
+                if (!strcmp(name, "way")) e.paints = 1;
                 fine = !bad(s, ort->AllocatorFree(s->store, name));
             }
         }
@@ -425,6 +428,7 @@ int spot_read(const char *words, spot_recipe *how) {
         char name[16];
         float v;
         int n = 0;
+        if (!strncmp(words, "small=", 6)) { words += strcspn(words, ";"); words += *words == ';'; continue; } /* (names, not a number) */
         if (sscanf(words, "%15[a-z]=%f%n", name, &v, &n) != 2 || (words[n] && words[n] != ';')) return 0;
         if (!strcmp(name, "looks")) how->looks = at_least((int)v, 1);
         else if (!strcmp(name, "together")) how->together = at_least((int)v, 1);
@@ -436,7 +440,7 @@ int spot_read(const char *words, spot_recipe *how) {
         else if (!strcmp(name, "wide")) how->wide = v;
         else if (!strcmp(name, "guide")) how->guide = v > 0;
         else if (!strcmp(name, "fit")) how->fit = v > 0;
-        else if (strcmp(name, "asked") && strcmp(name, "scraps") && strcmp(name, "drown") && strcmp(name, "fdrown")) return 0;
+        else if (strcmp(name, "asked") && strcmp(name, "scraps") && strcmp(name, "drown")) return 0;
         words += n + (words[n] == ';');
     }
     return 1;
@@ -574,7 +578,7 @@ static int make_ways(ways *t, const view *v) {
     *t = (ways){0};
     int h = v->sent ? v->sh : v->from.h, w = v->sent ? v->sw : v->from.w;
     if (v->sent && !(make_taps(&t->down, v->from.h, h, 1, 0) && make_taps(&t->across, v->from.w, w, 1, 0))) return 0;
-    return make_taps(&t->down2, h, v->h, 1, 0) && make_taps(&t->across2, w, v->w, 1, v->mirrored);
+    return make_taps(&t->down2, h, v->h, 2, 0) && make_taps(&t->across2, w, v->w, 2, v->mirrored);
 }
 static void drop_ways(ways *t) { drop_taps(&t->down); drop_taps(&t->across); drop_taps(&t->down2); drop_taps(&t->across2); }
 
@@ -685,10 +689,42 @@ static int deepest(const uint8_t *in, float *depth) {
     return best;
 }
 
+/* the marked cells that touch `start`, corners too, go into `found`; returns how many */
+static int piece_of(const uint8_t *in, uint8_t *found, int *stack, int start) {
+    int n = 0, top = 0;
+    stack[top++] = start; found[start] = 1;
+    while (top) {
+        int i = stack[--top], y = i / CELLS, x = i % CELLS;
+        n++;
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+                int v = y + dy, u = x + dx;
+                if (v >= 0 && v < CELLS && u >= 0 && u < CELLS && in[v * CELLS + u] && !found[v * CELLS + u]) {
+                    found[v * CELLS + u] = 1;
+                    stack[top++] = v * CELLS + u;
+                }
+            }
+    }
+    return n;
+}
+
+/* the biggest person alone (the largest piece of the marked cells), which a careful finger goes for */
+static void biggest(const uint8_t *in, uint8_t *found, int *stack) {
+    int best = -1, most = 0;
+    memset(found, 0, PLACES);
+    for (int i = 0; i < PLACES; i++)
+        if (in[i] && !found[i]) {
+            int n = piece_of(in, found, stack, i);
+            if (n > most) most = n, best = i;
+        }
+    memset(found, 0, PLACES);
+    if (best >= 0) piece_of(in, found, stack, best);
+}
+
 /* the clicks (x, y) and the boxes (left, top, right, bottom), in shares of the AI's square; 0: not enough memory */
 static int questions(const float *you, int people, uint64_t *seed, float *clicks, float *boxes) {
-    int *spots = malloc(sizeof(int) * PLACES), middle[5], found = 0, n = 0, low[2] = {CELLS, CELLS}, high[2] = {0, 0};
-    uint8_t *in = malloc(2 * PLACES), *part = in + PLACES;
+    int *spots = malloc(sizeof(int) * 2 * PLACES), middle[5], found = 0, n = 0, low[2] = {CELLS, CELLS}, high[2] = {0, 0};
+    uint8_t *in = malloc(3 * PLACES), *part = in + PLACES, *main_one = part + PLACES;
     float *depth = malloc(sizeof(float) * PLACES), cx = 0, cy = 0;
     if (!spots || !in || !depth) { free(spots); free(in); free(depth); return 0; }
     for (int i = 0; i < PLACES; i++) {
@@ -696,21 +732,24 @@ static int questions(const float *you, int people, uint64_t *seed, float *clicks
         if (!in[i]) continue;
         int x = i % CELLS, y = i / CELLS;
         spots[n++] = i;
-        cx += (float)x; cy += (float)y;
         low[0] = at_most(low[0], x); low[1] = at_most(low[1], y); high[0] = at_least(high[0], x + 1); high[1] = at_least(high[1], y + 1);
     }
-    cx /= (float)n; cy /= (float)n;
-    middle[found++] = deepest(in, depth); /* the middle of them, and of each quarter of them */
+    biggest(in, main_one, spots + PLACES);
+    int main_size = 0;
+    for (int i = 0; i < PLACES; i++)
+        if (main_one[i]) cx += (float)(i % CELLS), cy += (float)(i / CELLS), main_size++;
+    cx /= (float)main_size; cy /= (float)main_size;
+    middle[found++] = deepest(main_one, depth); /* the middle of the biggest person, and of each quarter of them */
     for (int q = 0; q < 4; q++) {
         int size = 0;
-        for (int i = 0; i < PLACES; i++) size += part[i] = in[i] && ((float)(i % CELLS) >= cx) == (q & 1) && ((float)(i / CELLS) >= cy) == (q >> 1);
+        for (int i = 0; i < PLACES; i++) size += part[i] = main_one[i] && ((float)(i % CELLS) >= cx) == (q & 1) && ((float)(i / CELLS) >= cy) == (q >> 1);
         if (size > 2) middle[found++] = deepest(part, depth);
     }
     for (int k = 0; k < CLICKS; k++) {
-        int i = spots[below(seed, n)];
+        int i = spots[below(seed, n)]; /* (anywhere on anybody) */
         if (found >= 3 && k >= 10 && k < 10 + found) {
             int m = middle[k - 10], y = m / CELLS + below(seed, 5) - 2, x = m % CELLS + below(seed, 5) - 2; /* (nobody points that exactly) */
-            i = y >= 0 && y < CELLS && x >= 0 && x < CELLS && in[y * CELLS + x] ? y * CELLS + x : m;
+            i = y >= 0 && y < CELLS && x >= 0 && x < CELLS && main_one[y * CELLS + x] ? y * CELLS + x : m;
         }
         clicks[2 * k] = ((float)(i % CELLS) + chance(seed)) / CELLS;
         clicks[2 * k + 1] = ((float)(i / CELLS) + chance(seed)) / CELLS;
@@ -836,7 +875,7 @@ static int one_look(spot *s, team *t, canvas *c, const eye *e, const view *v, in
     }
     answer = SPOT_FINE;
 out:
-    if (answer == SPOT_BROKEN && (strstr(s->why, "Failed to allocate") || strstr(s->why, "bad_alloc"))) answer = SPOT_NO_MEMORY;
+    if (answer == SPOT_BROKEN && spot_short_of_memory(s)) answer = SPOT_NO_MEMORY;
     for (int i = 0; i < given; i++) if (in[i]) ort->ReleaseValue(in[i]);
     if (out[0]) ort->ReleaseValue(out[0]);
     drop_ways(&by);
@@ -1091,19 +1130,28 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
     free(d.half); d.half = NULL;
     drop_taps(&d.across); drop_taps(&d.down);
     if (!allow(&t, &d)) goto out;
-    for (size_t i = 0; i < 3 * n; i++) c.raw[i] = 0.3f * (chance(&seed) - 0.5f);
+    for (size_t i = 0; i < 3 * n; i += 2) { /* a normal spread of 0.1 (Box and Muller's way) */
+        float far = 0.1f * sqrtf(-2.0f * logf(1.0f - chance(&seed))), turn = 6.2831853f * chance(&seed);
+        c.raw[i] = far * cosf(turn);
+        if (i + 1 < 3 * n) c.raw[i + 1] = far * sinf(turn);
+    }
     if (s->eyes[0].finds) {
         view v = {.from = {0, 0, c.h, c.w}, .h = s->eyes[0].side, .w = s->eyes[0].side};
         answer = one_look(s, &t, &c, &s->eyes[0], &v, 1, &seed);
         if (answer != SPOT_FINE) goto out;
         if (told && told(who, 0, how->looks)) { answer = SPOT_STOPPED; goto out; }
     }
+    /* the AIs that take turns making noise: not the guide, nor one that can only say where people are */
+    int painters[MOST_EYES], painting = 0;
+    for (int i = how->guide && s->count > 1; i < s->count; i++)
+        if (s->eyes[i].paints) painters[painting++] = i;
+    if (!painting) { snprintf(s->why, sizeof s->why, "no AI here makes noise"); answer = SPOT_BROKEN; goto out; }
     float wide = how->fit ? how->wide * larger_than_a_piece(&c) : how->wide;
-    int first = how->guide && s->count > 1, together = at_most(how->together, how->looks), steps = how->looks / together;
+    int together = at_most(how->together, how->looks), steps = how->looks / together;
     for (int step = 0; step < steps; step++) {
         for (int k = 0; k < together; k++) {
             int look = step * together + k;
-            const eye *e = &s->eyes[first + look % (s->count - first)];
+            const eye *e = &s->eyes[painters[look % painting]];
             view v = another_view(&c, e, how->plain, wide, &seed);
             answer = one_look(s, &t, &c, e, &v, 0, &seed);
             if (answer != SPOT_FINE) goto out;

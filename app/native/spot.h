@@ -29,9 +29,12 @@ spot *spot_open(int threads);
 int spot_add(spot *s, const void *data, size_t size);
 /* What went wrong last, in the words of ONNX Runtime. */
 const char *spot_why(const spot *s);
+/* Was it too little memory? */
+int spot_short_of_memory(const spot *s);
 void spot_close(spot *s);
 
-/* Reads a recipe; 0: a word it does not know. (asked, scraps, drown, fdrown: what the AIs are asked is part of their files.) */
+/* Reads a recipe; 0: a word it does not know. (asked, scraps, drown: what the AIs are asked is part of their files. small:
+ * which of them the app leaves out on a phone with little memory.) */
 int spot_read(const char *words, spot_recipe *how);
 
 /* Told after every look: so many of so many are done. Another answer than 0 stops the work, and the photo stays as it was. */

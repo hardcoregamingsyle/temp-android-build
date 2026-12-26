@@ -3,6 +3,9 @@
     python reader_exam.py <photos folder> <out folder> painters=<name>:<file>,... [photos=12] [more=1.0] [travels=a_b,c]
                           [readers=florence,smolvlm] [camera=4000] [threads=4]
 
+Instead of a file a recipe for noise worked out on the spot can be given, as for painter_exam.py (c=... runs the phone's
+own code).
+
 The same photos, noise and edits as in painter_exam.py. Two openly licensed AIs that no painter practised on:
 
     florence   Microsoft's Florence-2 (MIT): one line about the picture, and the things it finds in it, with their places
@@ -86,7 +89,13 @@ def main():
         raise SystemExit(__doc__)
     how.update(given)
     torch.set_num_threads(int(how["threads"]))
-    nets = {name: painter.load(file) for name, file in (word.split(":", 1) for word in how["painters"].split(","))}
+    nets = {}
+    for name, file in (word.split(":", 1) for word in how["painters"].split(",")):
+        if "ais=" in file:
+            net = E.Engine(file, int(how["threads"])) if file.startswith("c=") else E.Spot(file)
+            nets[name] = net, {"practised": net.met, "spot": file}
+        else:
+            nets[name] = painter.load(file)
     names = sorted(n for f in folder.glob("kept_*.json") for n in json.loads(f.read_text()))[: int(how["photos"])]
     readers = {n: KINDS[n](HERE.parent.parent / FOLDERS[n]) for n in how["readers"].split(",")}
     rows, began = [], time.time()

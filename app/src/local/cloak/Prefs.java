@@ -109,6 +109,32 @@ final class Prefs {
         return found;
     }
 
+    // ---- photos picked, not done yet ----
+
+    /** So many picked photos are still waiting to be done: should the phone end the app, they are told. */
+    int owed() {
+        return store.getInt("owed", 0);
+    }
+
+    void setOwed(int count) {
+        store.edit().putInt("owed", count).commit();
+    }
+
+    // ---- times the phone could not do a camera photo ----
+
+    /** One more time it was the phone, not this photo; returns how often in a row that is now. */
+    int addTrouble(long id) {
+        int now = store.getLong("troubled", -1) == id ? store.getInt("troubles", 0) + 1 : 1;
+        store.edit().putLong("troubled", id).putInt("troubles", now).commit();
+        return now;
+    }
+
+    void clearTroubles() {
+        if (store.contains("troubles")) {
+            store.edit().remove("troubles").commit();
+        }
+    }
+
     // ---- messages ----
 
     boolean askedForNotifications() {
@@ -117,6 +143,14 @@ final class Prefs {
 
     void setAskedForNotifications() {
         store.edit().putBoolean("askedNotify", true).apply();
+    }
+
+    boolean toldToKeepRunning() {
+        return store.getBoolean("toldKeepRunning", false);
+    }
+
+    void setToldToKeepRunning() {
+        store.edit().putBoolean("toldKeepRunning", true).apply();
     }
 
     // ---- what was made ----
