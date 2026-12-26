@@ -6,11 +6,16 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Bundle;
+import android.service.notification.StatusBarNotification;
 
 /** The messages at the top of the phone's screen. */
 final class Notices {
     static final int WORKING = 1;
+    static final int WAITING = 4;
     private static final int READY = 2;
+    private static final int FAILED = 3;
+    private static final String COUNT = "failed";
 
     private Notices() {
     }
@@ -44,15 +49,52 @@ final class Notices {
 
     /** How it ended; `problem` says why some could not be done. */
     static void ready(Context context, int done, int failed, String problem) {
-        if (done + failed == 0) {
-            return;
+        if (done > 0) {
+            show(context, READY, start(context, "ready")
+                    .setContentTitle(Words.photos(done) + (done == 1 ? " is" : " are")
+                            + " protected")
+                    .setContentText("In your gallery, in Pictures/Cloak.")
+                    .setAutoCancel(true)
+                    .build());
         }
-        String title = done == 0 ? Words.notDone(failed)
-                : Words.photos(done) + (done == 1 ? " is" : " are") + " protected"
-                + (failed > 0 ? ", " + failed + " not" : "");
-        show(context, READY, start(context, "ready")
-                .setContentTitle(title)
-                .setContentText(failed > 0 ? problem : "In your gallery, in Pictures/Cloak.")
+        if (failed > 0) {
+            // A message of its own: the next photo that works must not hide it.
+            int all = failed + stillShown(context);
+            Bundle count = new Bundle();
+            count.putInt(COUNT, all);
+            show(context, FAILED, start(context, "ready")
+                    .setContentTitle(Words.notDone(all))
+                    .setContentText(problem)
+                    .setStyle(new Notification.BigTextStyle().bigText(problem))
+                    .addExtras(count)
+                    .setAutoCancel(true)
+                    .build());
+        }
+    }
+
+    /** How many failed photos the message that is there already speaks of. */
+    private static int stillShown(Context context) {
+        try {
+            for (StatusBarNotification one : context.getSystemService(NotificationManager.class)
+                    .getActiveNotifications()) {
+                if (one.getId() == FAILED) {
+                    return one.getNotification().extras.getInt(COUNT);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Then it speaks of the new ones only.
+        }
+        return 0;
+    }
+
+    /** New camera photos cannot be saved now. */
+    static void waiting(Context context, String problem) {
+        String words = problem + " Cloak tries again by itself.";
+        show(context, WAITING, start(context, "ready")
+                .setContentTitle("New photos are not protected yet")
+                .setContentText(words)
+                .setStyle(new Notification.BigTextStyle().bigText(words))
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .build());
     }

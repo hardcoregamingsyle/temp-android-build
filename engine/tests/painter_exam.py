@@ -80,7 +80,7 @@ def main():
     how.update(given)
     torch.set_num_threads(int(how["threads"]))
     nets = {name: painter.load(file) for name, file in (word.split(":", 1) for word in how["painters"].split(","))}
-    practised = {name: how["met"].split(",") if how["met"] else list(notes.get("practised") or f"{P.CUTTERS},{P.FINDERS}".split(",")) for name, (_, notes) in nets.items()}
+    practised = {name: how["met"].split(",") if how["met"] else P.met(notes) for name, (_, notes) in nets.items()}
     names = sorted(n for f in folder.glob("kept_*.json") for n in json.loads(f.read_text()))[int(how["skip"]) :][: int(how["photos"])]
     travels, cutters = how["travels"].split(","), how["cutters"].split(",")
     finders = [] if how["finders"] == "none" else how["finders"].split(",")

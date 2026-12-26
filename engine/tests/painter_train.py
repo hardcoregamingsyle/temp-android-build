@@ -14,7 +14,8 @@ the finished painter can be asked for a gentler or a stronger picture.
 Many machines can practise side by side (worker=, shelf=): each on its own photos, and every few
 minutes they swap what they learned (painter_mix.py). Each hands in what it changed and goes on
 from the sum of everybody's changes, keeping what it learned meanwhile. A swap that fails costs
-nothing: the machine goes on alone and hands it in next time.
+nothing: the machine goes on alone and hands it in next time. until= is the moment (seconds since
+1970) at which all of them stop, also those that began late; the pace follows that common clock.
 
 An AI is asked the more often the more of the person it still finds; with thrift= above 0 also
 the less often the longer it takes (its odds are divided by its seconds to that power).
@@ -48,7 +49,7 @@ PEOPLE, FACE = 7, 8  # the map of the people: number of the person (1, 2, 3), pl
 CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
-                pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=160.0, photos=0, half="auto", say=20)
+                pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20)
 
 
 def settings(argv):
@@ -149,6 +150,16 @@ def pull_back(noise, threshold):
         return (shown + 2.0 * bands) / threshold
 
 
+def met(notes):
+    """The AIs a painter practised on, from its notes (the first ones did not write it down: they all had the usual teams)."""
+    return list(notes.get("practised") or f"{CUTTERS},{FINDERS}".split(","))
+
+
+def met_before(how):
+    """Those the painter it starts from had practised on."""
+    return met(painter.load(how["start"])[1]) if how["start"] else []
+
+
 def beginning(how):
     """The painter everybody starts from: the same on every machine, only then can changes be added up."""
     if how["start"]:
@@ -166,16 +177,22 @@ class Swap:
         self.shelf, self.worker, self.out, self.wait, self.practised = shelf, worker, Path(out), wait, list(practised)
         self.thread, self.count, self.newest = None, 0, ""
         self.sent, self.given, self.mix = None, False, None
-        try:  # say that this machine is there; when it comes late, it starts from what the others have learned by now
-            here = self.out / f"here_w{worker:02d}.pt"
-            torch.save(worker, here)
+        here = self.out / f"here_w{worker:02d}.pt"
+        torch.save(worker, here)
+        try:  # say that this machine is there
             self.shelf.hand_in(here, tries=2)
-            self._fetch()
-            if self.mix is not None:
-                net.load_state_dict(self.mix)
-                print(f"    starting from {self.newest[:-3]}", flush=True)
         except Exception as e:
-            print(f"    (no earlier sum: {type(e).__name__}: {str(e)[:160]})", flush=True)
+            print(f"    (could not say that it is here: {type(e).__name__}: {str(e)[:160]})", flush=True)
+        for turn in range(5):  # when it comes late, it starts from what the others have learned by now
+            try:
+                self._fetch()
+                break
+            except Exception as e:
+                print(f"    (no answer about an earlier sum: {type(e).__name__}: {str(e)[:160]})", flush=True)
+                time.sleep(15 * (turn + 1))
+        if self.mix is not None:
+            net.load_state_dict(self.mix)
+            print(f"    starting from {self.newest[:-3]}", flush=True)
         self.base, self.mix = self._copy(net), None
 
     @staticmethod
@@ -203,7 +220,7 @@ class Swap:
 
     def _trade(self, path, last):
         try:
-            self.shelf.hand_in(path, tries=5 if last else 2)
+            self.shelf.hand_in(path, tries=8 if last else 2)  # (the last one is worth waiting for: twelve minutes in all)
             self.given = True
             if last:
                 return
@@ -274,7 +291,7 @@ def main():
     cutters, finders = ([n for n in how[k].split(",") if n] for k in ("cutters", "finders"))
     R.with_extra(cutters)
     eyes = [Pointed(R.MODELS[n](), seed=int(rng.integers(1 << 30)), face=True) for n in cutters] + (finder_team(finders) if finders else [])
-    practised = cutters + finders
+    practised = sorted({*cutters, *finders, *met_before(how)})
     print(f"worker {how['worker']}: {len(photos.names)} photos, {len(cutters)} cut-out AIs, {len(finders)} finders, painter of {sum(p.numel() for p in net.parameters()) / 1e6:.1f} M numbers", flush=True)
     fast = quicker(eyes, photos, rng) if how["half"] == "auto" else set()
     rest = [p for name, p in net.named_parameters() if name != "wall"]
@@ -286,12 +303,12 @@ def main():
 
         swap = Swap(Shelf(how["shelf"]), how["worker"], out, net, how["wait"], practised)
     began = swapped = said = time.time()
-    end, step, seen, took, log = began + 60 * how["minutes"], 0, {}, {}, []
+    end, step, seen, took, log = how["until"] or began + 60 * how["minutes"], 0, {}, {}, []
     while time.time() < end:
         step += 1
-        done = (time.time() - began) / (end - began)
+        done = 1 - (end - time.time()) / (60 * how["minutes"])  # (on the common clock when there is one)
         for group in opt.param_groups:
-            group["lr"] = group["pace"] * how["lr"] * min(1.0, step / 30) * (how["lr_end"] + (1 - how["lr_end"]) * 0.5 * (1 + math.cos(math.pi * min(1.0, done))))
+            group["lr"] = group["pace"] * how["lr"] * min(1.0, step / 30) * (how["lr_end"] + (1 - how["lr_end"]) * 0.5 * (1 + math.cos(math.pi * min(1.0, max(0.0, done)))))
         name, rgb, who = photos.next()
         one, everybody = outlines(who, rng)
         photo = painter.working_copy(rgb)

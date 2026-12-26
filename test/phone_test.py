@@ -251,8 +251,9 @@ def pull(saved):
     return local
 
 
-def same_as_python(name, saved, more=1.0):
-    """Is the saved photo what the Python painter draws? (likeness of the noise, average change in steps of 255)"""
+def same_as_python(name, saved, more=1.0, own_colours=False):
+    """Is the saved photo what the Python painter draws? (likeness of the noise, average change in steps of 255)
+    own_colours: phones turn some files into colours a little differently; what a mere change of colours explains is not counted as noise."""
     got = np.asarray(Image.open(pull(saved)).convert("RGB"))
     sent = np.asarray(ImageOps.exif_transpose(Image.open(WORK / name)).convert("RGB"))
     if got.shape != sent.shape:
@@ -261,13 +262,19 @@ def same_as_python(name, saved, more=1.0):
     Image.fromarray(painter.paint(NET, sent, more)).save(want, quality=95, subsampling=2)
     a = got.astype(np.float32) - sent
     b = np.asarray(Image.open(want)).astype(np.float32) - sent
+    if own_colours:
+        plain = np.concatenate([sent.reshape(-1, 3).astype(np.float32) / 255, np.ones((sent.shape[0] * sent.shape[1], 1), np.float32)], 1)
+        a, b = (d.reshape(-1, 3) - plain @ np.linalg.lstsq(plain[::97], d.reshape(-1, 3)[::97], rcond=None)[0].astype(np.float32) for d in (a, b))
     alike = float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-9))
     return alike, float(np.abs(a).mean())
 
 
-def check_photo(name, saved, more=1.0):
-    alike, moved = same_as_python(name, saved, more)
-    check(f"{name}: has the noise the Python painter draws", alike > 0.9 and moved > 0.3, f"{100 * alike:.1f} in 100 alike, {moved:.1f} steps on average")
+def check_photo(name, saved, more=1.0, own_colours=False):
+    alike, moved = same_as_python(name, saved, more, own_colours)
+    fine = alike > (0.8 if own_colours else 0.9) and moved > 0.3
+    check(f"{name}: has the noise the Python painter draws", fine, f"{100 * alike:.1f} in 100 alike, {moved:.1f} steps on average")
+    if own_colours or not fine:  # to be looked at (the photos are made up)
+        Image.open(pull(saved)).crop((0, 0, 1400, 1400)).save(OUT / f"copy_of_{name.split('.')[0]}.png")
     return moved
 
 
@@ -461,7 +468,7 @@ def odd_photos(api, folder):
         new = arrived(before, 1, 60)
         check("a HEIC photo comes back as a JPEG", len(new) == 1 and Image.open(pull(new[0])).size == (3000, 2000), new)
         if new:
-            check_photo("photo.heic", new[0])
+            check_photo("photo.heic", new[0], own_colours=True)
     except ImportError:
         print("   (HEIC not tried: this machine cannot write it)")
     make_photo("huge.jpg", 8000, 6000, 31)
@@ -570,7 +577,60 @@ def by_itself(api):
     note = notices()
     sizes = sorted(Image.open(pull(n)).size[0] for n in new)
     check("a broken photo holds nobody up", sizes == [1700, 1800, 1900], sizes)
-    check("and after three tries it is said", re.search(r"(, 1 not|1 photo could not be protected)", note), note)
+    check("and after three tries it is said", "1 photo could not be protected" in note, note)
+    check("beside the message about those that worked", re.search(r"1 photo is protected", note), note)
+
+
+def bin_and_back(api):
+    """A photo that is thrown away and brought back has its copy already."""
+    if api < 30:  # (no bin)
+        return
+    photos = "content://media/external/images/media"
+    rows = sh(f"content query --uri {photos} --projection _id:_display_name", check=False)
+    number = re.search(r"_id=(\d+), _display_name=cam_9\.jpg", rows)[1]
+    sh(f"content update --uri {photos}/{number} --bind is_trashed:i:1", check=False)
+    if "cam_9.jpg" in sh(f"content query --uri {photos} --projection _id:_display_name", check=False):
+        print("   (this phone does not let the test throw a photo away: not tried)")
+        return
+    before = gallery()
+    make_photo("cam_10.jpg", 2010, 1300, 71)
+    put_on_phone("cam_10.jpg", "DCIM/Camera")
+    arrived(before, 1, 60)
+    sh(f"content update --uri {photos}/{number} --bind is_trashed:i:0", check=False)
+    time.sleep(12)
+    make_photo("cam_11.jpg", 2110, 1300, 72)
+    put_on_phone("cam_11.jpg", "DCIM/Camera")
+    arrived(before, 2, 60)
+    time.sleep(8)
+    sizes = sorted(Image.open(pull(n)).size[0] for n in gallery() if n not in before)
+    check("a photo brought back from the bin is not done twice", sizes == [2010, 2110], sizes)
+
+
+def full_phone(api):
+    """No room left: it says so, tries again, and nothing is lost."""
+    check("(the app is closed again)", close_app())
+    clear_notices()
+    before = gallery()
+    make_photo("cam_full.jpg", 4000, 3000, 73)
+    size = (WORK / "cam_full.jpg").stat().st_size // 1024
+    free = int(sh("df -k /data | tail -1").split()[3])
+    try:
+        sh(f"fallocate -l {(free - size - 1500) * 1024} /data/local/tmp/fill", timeout=240)
+        put_on_phone("cam_full.jpg", "DCIM/Camera")
+        time.sleep(25)
+        note, now = notices(), [n for n in gallery() if n not in before]
+        print("   free before:", free, "KB, now:", sh("df -k /data | tail -1").split()[3], "KB")
+        if now:
+            print("   (the phone made room for the copy: not tried)")
+            return
+        check("without room it says that new photos wait", "New photos are not protected yet" in note, note)
+    finally:
+        sh("rm -f /data/local/tmp/fill", check=False)
+    open_app()
+    new = arrived(before, 1, 90)
+    check("with room again the photo is protected", [Image.open(pull(n)).size for n in new] == [(4000, 3000)], new)
+    time.sleep(3)
+    check("and the message is gone", "New photos are not protected yet" not in notices())
 
 
 def digest(path):
@@ -752,6 +812,8 @@ def main():
     part(odd_photos, api, folder)
     part(strength, api, folder)
     part(by_itself, api)
+    part(bin_and_back, api)
+    part(full_phone, api)
     part(buttons, api)
     part(never_crashed, "the app never crashed", "phone_log.txt")
     part(after_restart, api)

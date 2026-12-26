@@ -6,12 +6,14 @@ import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
+import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.provider.MediaStore;
 
 import java.util.ArrayList;
@@ -30,6 +32,11 @@ public final class NewPhotos extends JobService {
     private static final Object LOCK = new Object(); // one round at a time
     private static final int MOST_TRIES = 3;
     private static final long LATER = 20 * 60 * 1000L; // what was left over is tried again then
+
+    // How a round ended.
+    private static final int ALL_DONE = 0;
+    private static final int SOME_LEFT = 1;
+    private static final int NO_ROOM = 2;
 
     private static volatile boolean working;
 
@@ -98,14 +105,16 @@ public final class NewPhotos extends JobService {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                boolean left = true;
+                int end = SOME_LEFT;
                 try {
-                    left = round(app);
+                    end = round(app);
                 } finally {
                     // Watching on takes the place of saying "finished": this way no photo
                     // taken meanwhile is missed. What is left over does not wait for the next one.
+                    // Without room nothing is watched: every vain try to save would wake it again.
                     if (on(app)) {
-                        schedule(app, left ? watching(app).setOverrideDeadline(LATER)
+                        schedule(app, end == NO_ROOM ? job(app).setMinimumLatency(LATER)
+                                : end == SOME_LEFT ? watching(app).setOverrideDeadline(LATER)
                                 : watching(app));
                     } else {
                         jobFinished(params, false);
@@ -119,11 +128,11 @@ public final class NewPhotos extends JobService {
     @Override
     public boolean onStopJob(JobParameters params) {
         stop = true; // after the photo it is working on
-        return false;
+        return true; // go on later, should the app be gone before it can say so itself
     }
 
-    /** Protects what is new and says how it went. Returns whether something is left to be done. */
-    private boolean round(Context app) {
+    /** Protects what is new, also what comes while it works, and says how it went. */
+    private int round(Context app) {
         synchronized (LOCK) {
             working = true;
             Prefs prefs = new Prefs(app);
@@ -131,52 +140,62 @@ public final class NewPhotos extends JobService {
             int failed = 0;
             String problem = "";
             boolean left = false;
+            Set<Long> begun = new HashSet<Long>(); // in this round: what fails waits for the next
             try {
-                List<Long> there = taken(app, prefs.since());
-                if (there == null) {
-                    return true;
-                }
-                Set<Long> seen = prefs.seen();
-                if (seen.retainAll(new HashSet<Long>(there))) {
-                    prefs.setSeen(seen); // no longer in the gallery: no longer worth remembering
-                }
-                for (long id : there) {
-                    if (seen.contains(id)) {
-                        continue;
+                while (true) {
+                    List<Long> there = taken(app, prefs.since(), false);
+                    if (there == null) {
+                        return SOME_LEFT;
                     }
-                    if (stop || prefs.since() == 0) {
-                        left = true;
-                        break;
-                    }
-                    Uri photo = ContentUris.withAppendedId(GALLERY, id);
-                    // Counted before the work: a photo that makes the app stop is not begun for ever.
-                    int tries = prefs.addTry(id);
-                    String words = "Something went wrong with a photo.";
-                    boolean fine = false;
-                    if (tries <= MOST_TRIES) {
-                        try {
-                            Uri copy = Photos.protect(app, photo, prefs.loudness());
-                            prefs.addMade(new Prefs.Made(copy.toString(),
-                                    System.currentTimeMillis() / 1000));
-                            fine = true;
-                            done++;
-                        } catch (Exception e) {
-                            words = PlainException.words(e);
-                        }
-                    }
-                    if (!fine && exists(app, photo)) {
-                        if (tries < MOST_TRIES) {
-                            left = true; // it may work later
+                    Set<Long> seen = prefs.seen();
+                    forgetOld(app, prefs, seen, there);
+                    boolean fresh = false;
+                    for (long id : there) {
+                        if (seen.contains(id) || !begun.add(id)) {
                             continue;
                         }
-                        failed++;
-                        problem = words;
+                        if (stop || prefs.since() == 0) {
+                            return SOME_LEFT;
+                        }
+                        fresh = true;
+                        Uri photo = ContentUris.withAppendedId(GALLERY, id);
+                        // Counted before the work: a photo that makes the app stop is not begun for ever.
+                        int tries = prefs.addTry(id);
+                        String words = "Something went wrong with a photo.";
+                        boolean fine = false;
+                        if (tries <= MOST_TRIES) {
+                            try {
+                                Uri copy = Photos.protect(app, photo, prefs.loudness());
+                                prefs.addMade(new Prefs.Made(copy.toString(),
+                                        System.currentTimeMillis() / 1000));
+                                fine = true;
+                                done++;
+                            } catch (Exception e) {
+                                words = PlainException.words(e);
+                                if (e instanceof PlainException && ((PlainException) e).full) {
+                                    prefs.forgetTries(id); // not this photo's fault
+                                    Notices.waiting(app, words);
+                                    return NO_ROOM;
+                                }
+                            }
+                        }
+                        if (!fine && exists(app, photo)) {
+                            if (tries < MOST_TRIES) {
+                                left = true; // it may work later
+                                continue;
+                            }
+                            failed++;
+                            problem = words;
+                        }
+                        seen.add(id);
+                        prefs.setSeen(seen);
+                        prefs.forgetTries(id);
                     }
-                    seen.add(id);
-                    prefs.setSeen(seen);
-                    prefs.forgetTries(id);
+                    if (!fresh) { // nothing came while it worked
+                        Notices.clear(app, Notices.WAITING);
+                        return left ? SOME_LEFT : ALL_DONE;
+                    }
                 }
-                return left;
             } finally {
                 Painter.rest();
                 working = false;
@@ -185,6 +204,17 @@ public final class NewPhotos extends JobService {
                     WorkService.changed();
                 }
             }
+        }
+    }
+
+    /** Photos that are no longer in the gallery, nor in its bin, are not worth remembering. */
+    private static void forgetOld(Context app, Prefs prefs, Set<Long> seen, List<Long> there) {
+        if (new HashSet<Long>(there).containsAll(seen)) {
+            return;
+        }
+        List<Long> withBin = taken(app, prefs.since(), true);
+        if (withBin != null && seen.retainAll(new HashSet<Long>(withBin))) {
+            prefs.setSeen(seen);
         }
     }
 
@@ -205,20 +235,30 @@ public final class NewPhotos extends JobService {
         }
     }
 
-    /** The camera photos taken since this was turned on, oldest first; null if they cannot be asked for. */
-    private static List<Long> taken(Context app, long since) {
+    /**
+     * The camera photos taken since this was turned on, oldest first; null if they cannot be
+     * asked for. `withBin`: also those thrown away, which may still be brought back.
+     */
+    private static List<Long> taken(Context app, long since, boolean withBin) {
         String where = MediaStore.MediaColumns.DATE_ADDED + ">=? AND ("
                 + MediaStore.MediaColumns.DATE_TAKEN + " IS NULL OR "
                 + MediaStore.MediaColumns.DATE_TAKEN + ">=?) AND "
                 + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE 'DCIM/%' AND "
                 + MediaStore.MediaColumns.RELATIVE_PATH + " NOT LIKE '%creenshot%'";
+        Bundle question = new Bundle();
+        question.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where);
+        question.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                new String[] {Long.toString(since),
+                        Long.toString((since - 86400) * 1000)}); // cameras' clocks differ
+        question.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, MediaStore.MediaColumns._ID);
+        if (withBin && Build.VERSION.SDK_INT >= 30) {
+            question.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+            question.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+        }
         Cursor rows;
         try {
             rows = app.getContentResolver().query(GALLERY,
-                    new String[] {MediaStore.MediaColumns._ID}, where,
-                    new String[] {Long.toString(since),
-                            Long.toString((since - 86400) * 1000)}, // cameras' clocks differ
-                    MediaStore.MediaColumns._ID);
+                    new String[] {MediaStore.MediaColumns._ID}, question, null);
         } catch (RuntimeException e) {
             return null;
         }

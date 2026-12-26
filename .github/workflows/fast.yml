@@ -44,6 +44,7 @@ jobs:
     outputs:
       numbers: ${{ steps.make.outputs.numbers }}
       shared: ${{ steps.make.outputs.shared }}
+      until: ${{ steps.make.outputs.until }}
     steps:
       - id: make
         name: A place only this repository's jobs can see, for every painter with several machines
@@ -52,7 +53,12 @@ jobs:
           REPO: ${{ github.repository }}
           PLAN: ${{ inputs.groups }}
           RUN: ${{ github.run_id }}
+          MINUTES: ${{ inputs.minutes }}
         run: |
+          # when the machines that share a shelf stop: the practice, and 25 minutes for getting ready before it
+          case "$MINUTES" in *[!0-9]*|"") echo "minutes?"; exit 1;; esac
+          if [ "$MINUTES" -gt 300 ]; then echo "300 minutes at most: a machine has six hours in all"; exit 1; fi
+          echo "until=$(( $(date +%s) + 60 * (MINUTES + 25) ))" >> "$GITHUB_OUTPUT"
           numbers="{}"
           for name in $(jq -r '.[] | select(.workers > 1) | .name' <<< "$PLAN"); do
             case "$name" in *[!A-Za-z0-9_-]*) echo "odd name"; exit 1;; esac
@@ -103,6 +109,7 @@ jobs:
           MORE: ${{ matrix.job.more }}
           MINUTES: ${{ inputs.minutes }}
           SHELF: ${{ fromJSON(needs.shelf.outputs.numbers)[matrix.job.group] }}
+          UNTIL: ${{ needs.shelf.outputs.until }}
           GH_TOKEN: ${{ matrix.job.workers > 1 && github.token || '' }}
           REPO: ${{ github.repository }}
       - uses: actions/upload-artifact@v7
@@ -144,8 +151,9 @@ jobs:
           if [ -f earlier/painter.pt ]; then START="start=../earlier/painter.pt"; fi
           cd engine
           # shellcheck disable=SC2086
-          python -u tests/painter_mix.py "$SHELF" ../out "workers=$WORKERS" minutes=340 $START $MORE
+          python -u tests/painter_mix.py "$SHELF" ../out "workers=$WORKERS" "until=$((UNTIL + 1080))" $START $MORE
         env:
+          UNTIL: ${{ needs.shelf.outputs.until }}
           SHELF: ${{ fromJSON(needs.shelf.outputs.numbers)[matrix.group.name] }}
           WORKERS: ${{ matrix.group.workers }}
           MORE: ${{ matrix.group.more }}
@@ -153,6 +161,7 @@ jobs:
           REPO: ${{ github.repository }}
           PYTHONWARNINGS: ignore
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: painter-${{ matrix.group.name }}
           path: out/painter.pt

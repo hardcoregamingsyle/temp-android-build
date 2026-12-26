@@ -32,7 +32,7 @@ _, done, size = E.on_the_phone(net, rgb, more, int(extra.get("camera", 4000)))
 took = time.time() - began
 out.mkdir(parents=True, exist_ok=True)
 Image.fromarray(done).save(out / f"photo{photo}_protected.png")
-practised = notes.get("practised") or f"{P.CUTTERS},{P.FINDERS}".split(",")
+practised = P.met(notes)
 cutters = [n for n in practised if n in R.MODELS or n in R.EXTRA]
 report = {"photo": photo, "practised": cutters, "finder practised": True, "finders practised": [n for n in practised if n not in cutters],
           "level": "fast", "more": more, "psnr": round(size, 2), "seconds": round(took, 2), "painter": notes}

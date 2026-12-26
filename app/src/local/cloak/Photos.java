@@ -160,6 +160,6 @@ final class Photos {
     }
 
     private static PlainException cannotSave() {
-        return new PlainException("Could not save the photo. Is the phone full?");
+        return new PlainException("Could not save the photo. Is the phone full?", true);
     }
 }
