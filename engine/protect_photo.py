@@ -68,16 +68,16 @@ class Layer(NamedTuple):
 # The best first. The first one this laptop has all the files and the free memory for is used; should it break
 # down, the next.
 # LOUDER: a little stronger than the finders alone need; only with the cut-out AIs beside them, or it stirs up the
-# first part's work. One look in five goes through a real noise remover first (cleaned), which otherwise undid most of it.
-LOUDER = dict(limit=3.0, plain=1.0, reframe=True, busiest=10.0, looks=2, cleaned=0.2)
+# first part's work. `cleaned`: the share of looks that go through a real noise remover first, which otherwise undid most of it.
+LOUDER = dict(limit=3.0, plain=1.0, reframe=True, busiest=10.0, looks=2)
 FOUR = (*TEAM, "efficientvit")  # the cut-out AIs that take part in it: those practised on before, and one more kind
 NINE = ("u2netp", "g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "g_parts", "g_touch", "modnet", "pphumanseg")  # the small files, 115 MB
 FIFTEEN = ("g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "ormbg", "u2netp", "u2net", "isnet", "eomt", "tracer", "inspyrenet",
            "g_parts", "g_touch", "modnet", "pphumanseg")
 LAYERS = (
-    Layer(FIFTEEN, dict(steps=428, even=True, **LOUDER), 1.55, pointed=FOUR, memory=5.0, with_face=(560, 2.3)),
-    Layer(NINE, dict(steps=293, even=True, **LOUDER), 0.95, pointed=FOUR, with_face=(400, 1.5)),
-    Layer(("u2netp",), dict(steps=150, even=True, **LOUDER), 1.0, pointed=FOUR, with_face=(300, 2.3)),  # needs no file beyond the usual ones
+    Layer(FIFTEEN, dict(steps=428, even=True, cleaned=0.2, **LOUDER), 1.55, pointed=FOUR, memory=5.0, with_face=(560, 2.3)),
+    Layer(NINE, dict(steps=293, even=True, cleaned=0.2, **LOUDER), 0.95, pointed=FOUR, with_face=(400, 1.5)),
+    Layer(("u2netp",), dict(steps=200, even=True, cleaned=0.4, **LOUDER), 1.4, pointed=FOUR, with_face=(300, 2.4)),  # needs no file beyond the usual ones
     Layer(("u2netp",), dict(steps=150, limit=2.0, plain=1.0), 0.1),
 )
 SMALL_LAYER = LAYERS[-1].how
