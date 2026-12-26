@@ -32,6 +32,7 @@ reframe=1            the tougher practice: also crops, mirrors, turns, borders a
 team=u2netp,u2net,isnet   practise on several finders at once (cloak/real/more_finders.py); the judging
                      here stays with u2netp, finders_exam.py asks all the others
 pointed=mobilesam,sam2   cut-out AIs that take part as well, asked with clicks and boxes (cloak/real/pointed.py)
+faceasks=1           with pointed= and zones=: they are also asked for the face alone (a tap on it, a box round it)
 
 If a results.json lies next to the picture (a run folder), what this layer was is written into it.
 """
@@ -133,6 +134,12 @@ def main():
         if "level" in EXTRA or not zones:
             raise SystemExit("facemost= needs zones=, and no level=")
         most = np.where(protect_photo.untouched_parts("balanced", zones, img.shape) == 0, np.float32(EXTRA["facemost"]), np.float32(255))
+    face = None
+    if EXTRA.get("faceasks", "0") == "1":
+        if not zones or not POINTED:
+            raise SystemExit("faceasks=1 needs zones= and pointed=")
+        face = np.asarray(Image.open(zones).convert("L").resize((img.shape[1], img.shape[0]), Image.NEAREST)) == 1
+        print(f"    the face ({100 * face.mean():.0f}% of the picture) is asked for on its own as well", flush=True)
     if "level" in EXTRA:
         free = protect_photo.untouched_parts(EXTRA["level"], zones, img.shape)
         if free is None:
@@ -153,15 +160,15 @@ def main():
     eyes = finder if names == ("u2netp",) and not POINTED else team(names)
     if POINTED:
         R.with_extra(POINTED)
-        eyes += [Pointed(R.MODELS[name](), seed=i) for i, name in enumerate(POINTED)]
+        eyes += [Pointed(R.MODELS[name](), seed=i, face=face is not None) for i, name in enumerate(POINTED)]
         print(f"    beside them, asked with clicks and boxes: {', '.join(POINTED)}", flush=True)
-    out = finder_pass.practise(img, base, you, eyes, free=free, most=most, seed=int(EXTRA.get("seed", 0)), progress=progress, **how)
+    out = finder_pass.practise(img, base, you, eyes, free=free, most=most, face=face, seed=int(EXTRA.get("seed", 0)), progress=progress, **how)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(OUT)
     notes = OUT.parent / "results.json"
     if notes.exists():
         run = json.loads(notes.read_text())
-        shield = {k: EXTRA[k] for k in ("level", "facemost") if k in EXTRA}
+        shield = {k: EXTRA[k] for k in ("level", "facemost", "faceasks") if k in EXTRA}
         run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": plain_names([*met_finders(run), *names]),
                     "finder layer": {**how, **shield, **({"pointed": POINTED} if POINTED else {})}})
         if POINTED:

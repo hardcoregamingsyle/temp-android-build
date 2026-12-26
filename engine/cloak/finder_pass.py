@@ -159,7 +159,7 @@ def _tap_on(mask, rng):
 
 
 def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, free=None, seed=0, progress=None, canvas=1024, lr=0.1,
-             reframe=False, busiest=None, looks=1, even=False, most=None):
+             reframe=False, busiest=None, looks=1, even=False, most=None, face=None):
     """`picture` with the finder layer added (uint8, same size).
 
     original  the untouched photo (uint8, H x W x 3): what hides noise is judged on it
@@ -174,6 +174,8 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
     looks     looks averaged in every step
     even      every look pushes equally hard; finders that still see the person come up more often
     most      optional H x W array: no pixel changes by more than this many steps of 255
+    face      optional outline of the face (bool, H x W): cut-out AIs made with face=True (pointed.py) are then
+              also asked for the face alone
     progress  called as progress(step, steps) after every step
     """
     if original.shape != picture.shape or original.shape[:2] != you.shape:
@@ -191,6 +193,11 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
     if most is not None:
         ceiling = torch.from_numpy(np.array(Image.fromarray(np.asarray(most, np.float32), "F").resize(size[::-1], Image.BILINEAR), np.float32))[None, None]
     room = limit_map(clean, mask, float(limit), float(plain), share, busiest, ceiling)
+    outline = mask  # 1 where the person is (and 2 on the face): moved along with every look
+    if face is not None:
+        if face.shape != you.shape:
+            raise ValueError("the photo and the face's outline must have the same size")
+        outline = mask * (1 + torch.from_numpy(np.array(Image.fromarray(np.asarray(face).astype(np.uint8) * 255).resize(size[::-1], Image.NEAREST), np.float32) / 255.0)[None, None])
     rng = np.random.default_rng(seed)
     raw = torch.zeros((1, 1, *size), requires_grad=True)
     opt = torch.optim.Adam([raw], lr=lr)
@@ -202,7 +209,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
         for _ in range(looks):
             if even:
                 now = (base + torch.tanh(raw) * room).clamp(0, 1)
-            look, who, shrink = now, mask, None
+            look, who, shrink = now, outline, None
             if len(finders) == 1:
                 which = 0
             elif even:
@@ -221,8 +228,13 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
             if uploaded:
                 look = T.upload(look, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
             own = getattr(eye, "own_ways", False)  # a face finder (cloak/real/face_finders.py) or a cut-out AI (pointed.py): shrinks and counts by itself
+            on_face = None
+            if face is not None:
+                on_face, who = (who > 1.5).float(), who.clamp(max=1)
             if own:
                 eye.outline = who
+                if on_face is not None:
+                    eye.face = on_face
             elif reframe and rng.random() < MOVED_LOOKS["other_shrink"]:
                 shrink = _another_shrink(rng, eye.side)
             if getattr(eye, "tapped", False):

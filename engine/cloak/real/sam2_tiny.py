@@ -10,6 +10,7 @@ from types import MethodType
 
 import torch
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 from .base import WEIGHTS, RealSam, load_state, resize, use_code
 
@@ -30,6 +31,14 @@ def _attention(self, x):
     x = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
     return self.proj(x.transpose(1, 2).reshape(b, h, w, -1))
 
+
+def _again_later(own):
+    """A block that forgets its inner steps and works them out again on the way back: the same numbers, far less memory."""
+    def forward(x):
+        return checkpoint(own, x, use_reentrant=False) if torch.is_grad_enabled() and x.requires_grad else own(x)
+    return forward
+
+
 MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
 
@@ -40,6 +49,7 @@ class Sam2Tiny(RealSam):
     file = WEIGHTS / "sam2" / "sam2.1_hiera_tiny.pt"
     input_size = 1024
     stretched = True
+    lean = False  # True: practise with little memory, for one more reading's time (see _again_later)
 
     def __init__(self, finder=None):
         super().__init__(finder)
@@ -54,6 +64,9 @@ class Sam2Tiny(RealSam):
             if type(module).__name__ == "MultiScaleAttention":
                 module.quiet = False
                 module.forward = MethodType(_attention, module)
+        if self.lean:
+            for block in self.net.image_encoder.trunk.blocks:
+                block.forward = _again_later(block.forward)
 
     def _reading(self, x, extent):
         """The padding comes off first: the real predictor stretches the photo

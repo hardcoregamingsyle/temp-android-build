@@ -6,6 +6,9 @@ With them among its partners it cannot: every look at one of them asks what the 
 ask (five clicks on you three ways, a tap, two boxes), and every answer must leave you out.
 
 It is a cheap place to meet the big ones as well: some fifty looks each instead of hundreds.
+
+With face=True (and the face's outline handed to finder_pass.practise) every look also asks what somebody
+after the face alone would ask: a tap on it and a box round it.
 """
 from __future__ import annotations
 
@@ -19,20 +22,25 @@ import torch.nn.functional as F
 class Pointed:
     own_ways = True  # it shrinks a look and counts what is left of you by itself
     outline = None  # where you are in the look (1 x 1 x h x w), set anew for every look
+    face = None  # and where your face is, when it has questions of its own
 
-    def __init__(self, sam, margin=6.0, seed=0):
+    def __init__(self, sam, margin=6.0, seed=0, face=False):
         sam.finder, sam.feature_weight, sam.objective = None, 0.0, "hide"  # only "someone points at you" is practised
-        sam.face_questions, sam.ask_mix, sam.sure_no = False, "hard", margin
+        sam.face_questions, sam.face_goal, sam.ask_mix, sam.sure_no = face, "hide", "hard", margin
         self.sam, self.name = sam, sam.name
         self.rng, self.held = np.random.default_rng(seed), []
         self._answers, sam.decode_every = sam.decode_every, self._listen
 
     def _listen(self, enc, points, box):
-        """The AI's own answers to one question; notes how much of you the best of them holds."""
+        """The AI's own answers to one question; notes how much of you (or of your face) the best of them holds."""
         answers = self._answers(enc, points, box)
         with torch.no_grad():
-            you = F.interpolate(self._you, size=answers[0].shape[-2:], mode="area")
-            self.held.append(max(float(((a > 0) * you).sum() / (you.sum() + 1e-6)) for a in answers))
+            held = []
+            for part in (self._you, self._face):
+                if part is not None and float(part.sum()) >= 16:
+                    part = F.interpolate(part, size=answers[0].shape[-2:], mode="area")
+                    held += [float(((a > 0) * part).sum() / (part.sum() + 1e-6)) for a in answers]
+            self.held.append(max(held))
         return answers
 
     def score(self, look):
@@ -40,9 +48,10 @@ class Pointed:
         h, w = look.shape[-2:]
         spare = (0, max(h, w) - w, 0, max(h, w) - h)  # the photo in the top-left corner of a square, as in the engine
         self._you, self.held = F.pad(self.outline, spare), []
+        self._face = F.pad(self.face, spare) if self.sam.face_questions and self.face is not None else None
         if float(self._you.sum()) < 16:
             return look.new_zeros(())  # you are not in this look: nobody can point at you
-        scene = SimpleNamespace(real=self._you, valid=F.pad(torch.ones_like(self.outline), spare), fake=None, face=None)
+        scene = SimpleNamespace(real=self._you, valid=F.pad(torch.ones_like(self.outline), spare), fake=None, face=self._face)
         return self.sam.loss(F.pad(look, spare), scene, None, self.rng)
 
     def against(self, score):

@@ -91,6 +91,7 @@ class Sam2Large(Sam2BasePlus):
     name = "sam2_large"
     config = "configs/sam2.1/sam2.1_hiera_l.yaml"
     file = WEIGHTS / "far" / "sam2.1_hiera_large.pt"
+    lean = True  # practising on it takes 2.4 GB of memory instead of 8.1
 
 
 class RepVitSam(MobileSam):
