@@ -4,6 +4,7 @@
 
 1. The way back through a view (crop, another size, a JPEG on the way, mirrored): what the pixels of the photo are told must be
    what the pixels the AI saw were told, by the same shares. For every view without a JPEG: <what is seen, way> = <photo, way back>.
+   And what an AI is asked: the person must lie where the picture shows them, the clicks on them, the boxes round them.
 2. A view against the same thing done by PyTorch and by a real JPEG (reference; needs PyTorch and Pillow).
 3. The time every AI takes, and the noise after some looks: within its limits, and the AIs' goals come down.
 """
@@ -20,11 +21,53 @@ from spot_c import Engine, library
 FACTS = "top left h w seen_h seen_w mirrored sent sent_h sent_w dy dx quality at_y at_x".split()
 
 
-def view(lib, photo, side, kind, plain, seed, way):
+GRID, CELLS = 32, 128  # as in spot.c
+EVERYWHERE = np.ones((GRID, GRID), np.float32)
+
+
+def view(lib, photo, side, kind, plain, seed, way, people=EVERYWHERE):
     h, w = photo.shape[1:]
-    seen, back, about = np.zeros((3, side, side), np.float32), np.zeros_like(photo), (C.c_int * 15)()
-    lib.spot_try_view(photo, h, w, side, kind, plain, 0.3, seed, seen, way, back, about)
-    return seen, back, dict(zip(FACTS, about))
+    seen, back, about, asked = np.zeros((3, side, side), np.float32), np.zeros_like(photo), (C.c_int * 15)(), np.zeros(2 * CELLS**2 + 32 + 8, np.float32)
+    if lib.spot_try_view(photo, h, w, side, kind, plain, 0.3, seed, seen, way, back, about, people.copy(), asked) < 0:
+        raise SystemExit("no memory")
+    facts = dict(zip(FACTS, about))
+    facts["asked"] = asked[: CELLS**2].reshape(CELLS, CELLS), asked[CELLS**2 : 2 * CELLS**2].reshape(CELLS, CELLS), asked[2 * CELLS**2 :][:32].reshape(16, 2), asked[-8:].reshape(2, 4)
+    return seen, back, facts
+
+
+def what_is_asked(lib):
+    """The photo shows the person as white on black; so white is where they must be, however the photo was cut and turned."""
+    worst, clicks_off, boxes_off, middles = 1.0, 0, 0.0, 0
+    for seed in range(60):
+        h, w = [(1024, 768), (683, 1024), (1024, 461), (1024, 1024)][seed % 4]
+        ys, xs = (np.arange(GRID) + 0.5) / GRID, (np.arange(GRID) + 0.5) / GRID
+        cy, cx = 0.3 + 0.4 * (seed * 7 % 10) / 10, 0.3 + 0.4 * (seed * 3 % 10) / 10
+        people = (1 - ((ys[:, None] - cy) / 0.3) ** 2 - ((xs[None] - cx) / 0.15) ** 2).astype(np.float32)
+        fine = lambda n, m: (np.clip((np.arange(n) + 0.5) * m / n - 0.5, 0, m - 1))  # noqa: E731
+        y, x = fine(h, GRID), fine(w, GRID)
+        a, l = np.minimum(y.astype(int), GRID - 2), np.minimum(x.astype(int), GRID - 2)
+        fy, fx = (y - a)[:, None], (x - l)[None]
+        large = (1 - fy) * ((1 - fx) * people[a][:, l] + fx * people[a][:, l + 1]) + fy * ((1 - fx) * people[a + 1][:, l] + fx * people[a + 1][:, l + 1])
+        photo = np.repeat((large > 0).astype(np.float32)[None], 3, 0)
+        kind, side = seed % 3, (512, 256)[seed // 3 % 2]
+        seen, _, facts = view(lib, photo, side, kind, 0.1, seed, np.zeros((3, side, side), np.float32), people)
+        you, inside, clicks, boxes = facts["asked"]
+        k = side // CELLS
+        white = seen[0].reshape(CELLS, k, CELLS, k).mean((1, 3)) > 0.5
+        white[-(-facts["seen_h"] // k) :], white[:, -(-facts["seen_w"] // k) :] = False, False
+        if white.sum() > 300:
+            worst = min(worst, float((white & (you > 0)).sum() / (white | (you > 0)).sum()))
+        assert abs(int(inside.sum()) - round(facts["seen_h"] / k) * round(facts["seen_w"] / k)) <= CELLS * 2, facts
+        if you.any():
+            at = np.clip((clicks * CELLS).astype(int), 0, CELLS - 1)
+            clicks_off += int((you[at[:, 1], at[:, 0]] == 0).sum())
+            rows, across = np.nonzero(you.any(1))[0], np.nonzero(you.any(0))[0]
+            right = np.array([across[0], rows[0], across[-1] + 1, rows[-1] + 1]) / CELLS
+            boxes_off = max(boxes_off, float(np.abs(boxes[0] - right).max()))
+            middles += int(np.abs(clicks[10] - (right[:2] + right[2:]) / 2).max() < 0.15)
+    print(f"what is asked: the person lies where the picture shows them ({worst:.2f} alike at worst), {clicks_off} of 960 clicks beside them, the careful box off by at most {boxes_off:.3f}, the first of the careful clicks near the middle in {middles} of 60", flush=True)
+    if worst < 0.9 or clicks_off or boxes_off > 0.03 or middles < 45:
+        raise SystemExit("the questions are wrong")
 
 
 def ways_back(lib):
@@ -91,6 +134,7 @@ def like_torch(lib):
 def main():
     lib = library(sys.argv[1])
     ways_back(lib)
+    what_is_asked(lib)
     if "reference" in sys.argv[4:]:
         like_torch(lib)
     if sys.argv[3] == "-":

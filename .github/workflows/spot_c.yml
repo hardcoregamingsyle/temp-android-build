@@ -11,6 +11,9 @@ on:
       half:
         description: 'half = weights in half precision, halves = the large sums as well, whole = all in full'
         default: 'half'
+      goals:
+        description: 'what the AIs are asked, as in a recipe: asked=1 scraps=1 drown=0'
+        default: 'asked=1'
       only_looks:
         description: '1 = only find out which looks can be written down, going on when one cannot'
         default: ''
@@ -35,7 +38,8 @@ jobs:
       - run: |
           cd engine
           for ai in ${AIS//,/ }; do
-            python -u tests/spot_export.py ../looks "$ai" check "$HALF" 2> said.txt || { echo "$ai: NOT WRITTEN: $(tail -n 1 said.txt)"; [ -n "$ONLY" ] || exit 1; }
+            # shellcheck disable=SC2086
+            python -u tests/spot_export.py ../looks "$ai" check "$HALF" $GOALS 2> said.txt || { echo "$ai: NOT WRITTEN: $(tail -n 1 said.txt)"; [ -n "$ONLY" ] || exit 1; }
           done
           [ -z "$ONLY" ] || exit 0
           cd .. && bash ci/spot_lib.sh -DSPOT_TEST && cd engine/tests
@@ -43,6 +47,7 @@ jobs:
         env:
           AIS: ${{ inputs.ais }}
           HALF: ${{ inputs.half }}
+          GOALS: ${{ inputs.goals }}
           ONLY: ${{ inputs.only_looks }}
           PYTHONWARNINGS: ignore
       - uses: actions/upload-artifact@v7

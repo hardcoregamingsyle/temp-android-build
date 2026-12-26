@@ -172,7 +172,12 @@ def _translate(sheet, op, args, kwargs, at, out, name_of):
         dim, i = args[1] % len(shapes[0]), args[2]
         return sheet.add("Gather", [full(x), sheet.fix(np.int64(i % shapes[0][dim]), True)], axis=dim)
     if base == "index":  # (a picture made larger by repeating its places: a row number for every new row, a column number for every new column)
-        rows, across = [v for v in args[1] if v is not None]
+        picked = [(d, v) for d, v in enumerate(args[1]) if v is not None]
+        if len(picked) == 1 and torch.is_tensor(picked[0][1]) and picked[0][1].ndim == 1 and picked[0][1].dtype == torch.int64:
+            return sheet.add("Gather", [full(x), picked[0][1]], axis=picked[0][0])
+        if len(picked) != 2:
+            raise NotImplementedError(f"{op} {[(d, tuple(v.shape), v.dtype) for d, v in picked]}")
+        (_, rows), (_, across) = picked
         if len(args[1]) != 4 or args[1][0] is not None or args[1][1] is not None or rows.shape != (out.shape[2], 1) or across.numel() != out.shape[3]:
             raise NotImplementedError(op)
         return sheet.add("Gather", [sheet.add("Gather", [full(x), rows.flatten()], axis=2), across.flatten()], axis=3)
@@ -228,6 +233,30 @@ def _translate(sheet, op, args, kwargs, at, out, name_of):
     if base == "native_layer_norm":
         x, shape, w, b, eps = args
         return sheet.add("LayerNormalization", [full(x), full(w) if w is not None else torch.ones(shape)] + ([full(b)] if b is not None else []), outs=3, axis=-len(shape), epsilon=float(eps))
+    if base == "native_group_norm":
+        x, w, b, n, c, _, groups, eps = args
+        assert groups == 1 and len(shapes[0]) == 4
+        x, all_of_it = full(x), dict(axes=[1, 2, 3], keepdims=1)
+        middle = sheet.add("ReduceMean", [x], **all_of_it)
+        off = sheet.add("Sub", [x, middle])
+        spread = sheet.add("Reciprocal", [sheet.add("Sqrt", [sheet.add("Add", [sheet.add("ReduceMean", [sheet.add("Mul", [off, off])], **all_of_it), torch.tensor(float(eps))])])])
+        y = sheet.add("Mul", [off, spread])
+        y = y if w is None else sheet.add("Mul", [y, w.reshape(1, -1, 1, 1)])
+        y = y if b is None else sheet.add("Add", [y, b.reshape(1, -1, 1, 1)])
+        return [y] + [sheet.add("Reshape", [v, sheet.fix([n, 1], True)]) for v in (middle, spread)]
+    if base == "avg_pool2d_backward":  # every place of the pool goes back to all the pixels it was made of
+        g, was, side, stride = args[0], shapes[1][2:], args[2], args[3] if len(args) > 3 and args[3] else args[2]
+        ky, kx = int(side[0]), int(side[-1])
+        assert [ky, kx] == [int(stride[0]), int(stride[-1])] and was == (ky * shapes[0][2], kx * shapes[0][3]) and not any(args[4])
+        g = sheet.add("Mul", [full(g), torch.tensor(1.0 / (ky * kx))])
+        if tuple(shapes[0][2:]) == (1, 1):
+            return Lazy(g, shapes[0], tuple(out.shape))
+        return sheet.add("Gather", [sheet.add("Gather", [g, sheet.fix(np.arange(was[0]) // ky, True)], axis=2), sheet.fix(np.arange(was[1]) // kx, True)], axis=3)
+    if base == "index_select":
+        return sheet.add("Gather", [full(x), args[2].flatten()], axis=args[1] % len(shapes[0]))
+    if base == "hardtanh":
+        low, high = (list(args[1:]) + [-1.0, 1.0][len(args) - 1 :])[:2]
+        return sheet.add("Min", [sheet.add("Max", [full(x), torch.tensor(float(low))]), torch.tensor(float(high))])
     if base in ("max_pool2d_with_indices", "max_pool2d_with_indices_backward"):
         back = base.endswith("backward")
         x, side, stride = (args[1], args[2], args[3]) if back else (args[0], args[1], args[2] if len(args) > 2 and args[2] else args[1])

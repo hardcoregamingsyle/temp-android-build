@@ -19,7 +19,7 @@ SAYS = {1: "no photo it can use", 2: "not enough memory", 3: "broken", 4: "stopp
 
 
 class Recipe(C.Structure):
-    _fields_ = [("looks", C.c_int), ("together", C.c_int), ("rate", C.c_float), ("slow", C.c_float), ("keep", C.c_float), ("plain", C.c_float), ("blur", C.c_float), ("wide", C.c_float)]
+    _fields_ = [("looks", C.c_int), ("together", C.c_int), ("rate", C.c_float), ("slow", C.c_float), ("keep", C.c_float), ("plain", C.c_float), ("blur", C.c_float), ("wide", C.c_float), ("guide", C.c_int)]
 
 
 TOLD = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_int, C.c_int)
@@ -37,7 +37,7 @@ def library(file):
     lib.spot_paint.argtypes = [C.c_void_p, np.ctypeslib.ndpointer(np.uint8, flags="C_CONTIGUOUS"), C.c_int, C.c_int, C.c_size_t, C.c_float, C.c_uint64, C.POINTER(Recipe), TOLD, C.c_void_p]
     if hasattr(lib, "spot_try_view"):
         lib.spot_try_view.restype = C.c_int
-        lib.spot_try_view.argtypes = [FLOATS, C.c_int, C.c_int, C.c_int, C.c_int, C.c_float, C.c_float, C.c_uint64, FLOATS, FLOATS, FLOATS, C.POINTER(C.c_int)]
+        lib.spot_try_view.argtypes = [FLOATS, C.c_int, C.c_int, C.c_int, C.c_int, C.c_float, C.c_float, C.c_uint64, FLOATS, FLOATS, FLOATS, C.POINTER(C.c_int), FLOATS, FLOATS]
     return lib
 
 

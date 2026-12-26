@@ -28,6 +28,11 @@
 #define MOST_THREADS 8
 #define MOST_EYES 12
 #define MOST_BLUR 8      /* pixels */
+#define CELLS 128        /* the answers of these AIs are so many cells wide and high */
+#define PLACES (CELLS * CELLS)
+#define CLICKS 16        /* what an AI is asked: three times five clicks on the person, and one tap, */
+#define BOXES 2          /* and two boxes round them */
+#define GRID 32          /* the map of the people as long as nobody is found: everywhere alike */
 #define SCRATCH (3 * (size_t)CANVAS * CANVAS * 3 / 2) /* what bringing a picture to another size needs at most: an app may enlarge it by half */
 
 /* ---- many hands ---- */
@@ -325,7 +330,9 @@ static void un_jpeg(jpeg *j) {
 
 enum { WHOLE, PIECE, STRETCHED }; /* it reads the whole photo; a piece in its own proportions; a piece of the photo pulled to a square */
 
-typedef struct { OrtSession *net; int side, kind, places, finds; } eye; /* places: it wants to know where the piece lies; finds: it also says where it saw people */
+/* clean: it wants the picture without noise too; places: where the piece lies; asked: where to click; outline: where the
+ * person is; finds: it also says where it saw people */
+typedef struct { OrtSession *net; int side, kind, clean, places, asked, outline, finds; } eye;
 
 struct spot {
     const OrtApi *ort;
@@ -390,7 +397,10 @@ int spot_add(spot *s, const void *data, size_t size) {
                 char *name = NULL;
                 fine = !bad(s, out ? ort->SessionGetOutputName(e.net, i, s->store, &name) : ort->SessionGetInputName(e.net, i, s->store, &name));
                 if (!fine) break;
+                if (!strcmp(name, "clean")) e.clean = 1;
                 if (!strcmp(name, "at")) e.places = 1;
+                if (!strcmp(name, "clicks")) e.asked = 1;
+                if (!strcmp(name, "who")) e.outline = 1;
                 if (!strcmp(name, "found")) e.finds = 1;
                 fine = !bad(s, ort->AllocatorFree(s->store, name));
             }
@@ -405,7 +415,7 @@ int spot_add(spot *s, const void *data, size_t size) {
 }
 
 int spot_read(const char *words, spot_recipe *how) {
-    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f};
+    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f, .guide = 0};
     while (*words) {
         char name[16];
         float v;
@@ -419,7 +429,8 @@ int spot_read(const char *words, spot_recipe *how) {
         else if (!strcmp(name, "plain")) how->plain = v;
         else if (!strcmp(name, "blur")) how->blur = v;
         else if (!strcmp(name, "wide")) how->wide = v;
-        else return 0;
+        else if (!strcmp(name, "guide")) how->guide = v > 0;
+        else if (strcmp(name, "asked") && strcmp(name, "scraps") && strcmp(name, "drown") && strcmp(name, "fdrown")) return 0;
         words += n + (words[n] == ';');
     }
     return 1;
@@ -444,6 +455,8 @@ typedef struct {
     float *votes;                 /* how many of them saw a pixel; h x w */
     int gh, gw, all;              /* where the people are: a map of gh x gw, so many places of it */
     uint8_t *who;
+    float *sure;                  /* and how sure that is (above 0: somebody) */
+    float *asked;                 /* scratch: the person and the photo in cells of the AI's square, then the clicks and the boxes */
     float *now, *was, *mid;       /* scratch: a part of the photo with noise and without; and for the scaling */
     float *seen, *before;         /* what the AI is shown, side x side: with noise and without */
     float *sent;                  /* the picture as an app would send it, and four more planes for its JPEG */
@@ -503,9 +516,9 @@ static int beginning(int n, int p, double unit, int side, uint64_t *seed) {
     return high >= low ? low + below(seed, high - low + 1) : at_least(at_most(low, last), 0);
 }
 
-static view another_view(const canvas *c, const eye *e, float plain, float wide, int untouched, uint64_t *seed) {
+static view another_view(const canvas *c, const eye *e, float plain, float wide, uint64_t *seed) {
     view v = {.from = {0, 0, c->h, c->w}, .quality = 95};
-    if (!untouched && chance(seed) >= plain) {
+    if (chance(seed) >= plain) {
         if (chance(seed) < 0.35f) v.sent = 1; /* only sent through an app */
         else {
             if (chance(seed) < 0.8f) v.from = cropped(c, seed);
@@ -527,7 +540,7 @@ static view another_view(const canvas *c, const eye *e, float plain, float wide,
         v.from = (part){p.top + at_most((int)lrint(ky * uy), p.h - h), p.left + at_most((int)lrint(kx * ux), p.w - w), h, w};
         if (e->kind == PIECE) { v.h = at_most((int)lrint(h * e->side / (uy * UNITS / 2)), e->side); v.w = at_most((int)lrint(w * e->side / (ux * UNITS / 2)), e->side); }
         v.at[0] = ky;
-        v.at[1] = v.mirrored ? at_least((int)floor((p.w - w) / ux + 1e-6) - kx, 0) : kx;
+        v.at[1] = v.mirrored ? at_least((int)lrint((p.w - w - (v.from.left - p.left)) / ux), 0) : kx;
     }
     if (v.sent) {
         float scale = 0.5f * powf(3.0f, chance(seed)); /* half to one and a half times the size */
@@ -609,6 +622,92 @@ static void trace_back(team *t, const canvas *c, const view *v, const ways *by, 
     }
 }
 
+/* ---- what an AI is asked ---- */
+
+/* how sure it is that somebody is at this pixel of the photo */
+static float surely(const canvas *c, float y, float x) {
+    float gy = y * (float)c->gh / (float)c->h - 0.5f, gx = x * (float)c->gw / (float)c->w - 0.5f;
+    gy = gy < 0 ? 0 : gy; gx = gx < 0 ? 0 : gx;
+    int a = at_most((int)gy, c->gh - 1), b = at_most(a + 1, c->gh - 1), l = at_most((int)gx, c->gw - 1), r = at_most(l + 1, c->gw - 1);
+    float fy = gy - (float)a, fx = gx - (float)l;
+    const float *up = c->sure + a * c->gw, *low = c->sure + b * c->gw;
+    fy = fy > 1 ? 1 : fy; fx = fx > 1 ? 1 : fx;
+    return (1 - fy) * ((1 - fx) * up[l] + fx * up[r]) + fy * ((1 - fx) * low[l] + fx * low[r]);
+}
+
+/* the person and the photo in the AI's square, cell by cell; returns in how many cells somebody is */
+static int outline(const canvas *c, const view *v, int side, float *you, float *photo) {
+    int n = 0;
+    for (int i = 0; i < PLACES; i++) {
+        float y = ((float)(i / CELLS) + 0.5f) * (float)side / CELLS, x = ((float)(i % CELLS) + 0.5f) * (float)side / CELLS;
+        int in = y < (float)v->h && x < (float)v->w;
+        float across = x / (float)v->w;
+        int here = in && surely(c, (float)v->from.top + y / (float)v->h * (float)v->from.h, (float)v->from.left + (v->mirrored ? 1 - across : across) * (float)v->from.w) > 0;
+        photo[i] = (float)in; you[i] = (float)here;
+        n += here;
+    }
+    return n;
+}
+
+/* the cell that lies deepest among the marked ones, where a careful finger goes; -1: none is marked */
+static int deepest(const uint8_t *in, float *depth) {
+    int best = -1;
+    for (int turn = 0; turn < 2; turn++)
+        for (int k = 0; k < PLACES; k++) {
+            int i = turn ? PLACES - 1 - k : k, y = i / CELLS, x = i % CELLS, d = turn ? 1 : -1; /* there, and back again */
+            if (!in[i]) { depth[i] = 0; continue; }
+            int rows = y + d >= 0 && y + d < CELLS, before = x + d >= 0 && x + d < CELLS, after = x - d >= 0 && x - d < CELLS;
+            float v = turn ? depth[i] : 4 * CELLS, w;
+            w = before ? depth[i + d] + 1 : 1; v = w < v ? w : v;
+            w = rows ? depth[i + d * CELLS] + 1 : 1; v = w < v ? w : v;
+            w = rows && before ? depth[i + d * CELLS + d] + 1.4f : 1.4f; v = w < v ? w : v;
+            w = rows && after ? depth[i + d * CELLS - d] + 1.4f : 1.4f; v = w < v ? w : v;
+            depth[i] = v;
+            if (turn && (best < 0 || v > depth[best])) best = i;
+        }
+    return best;
+}
+
+/* the clicks (x, y) and the boxes (left, top, right, bottom), in shares of the AI's square; 0: not enough memory */
+static int questions(const float *you, int people, uint64_t *seed, float *clicks, float *boxes) {
+    int *spots = malloc(sizeof(int) * PLACES), middle[5], found = 0, n = 0, low[2] = {CELLS, CELLS}, high[2] = {0, 0};
+    uint8_t *in = malloc(2 * PLACES), *part = in + PLACES;
+    float *depth = malloc(sizeof(float) * PLACES), cx = 0, cy = 0;
+    if (!spots || !in || !depth) { free(spots); free(in); free(depth); return 0; }
+    for (int i = 0; i < PLACES; i++) {
+        in[i] = you[i] > 0 || !people; /* (nobody here: anywhere) */
+        if (!in[i]) continue;
+        int x = i % CELLS, y = i / CELLS;
+        spots[n++] = i;
+        cx += (float)x; cy += (float)y;
+        low[0] = at_most(low[0], x); low[1] = at_most(low[1], y); high[0] = at_least(high[0], x + 1); high[1] = at_least(high[1], y + 1);
+    }
+    cx /= (float)n; cy /= (float)n;
+    middle[found++] = deepest(in, depth); /* the middle of them, and of each quarter of them */
+    for (int q = 0; q < 4; q++) {
+        int size = 0;
+        for (int i = 0; i < PLACES; i++) size += part[i] = in[i] && ((float)(i % CELLS) >= cx) == (q & 1) && ((float)(i / CELLS) >= cy) == (q >> 1);
+        if (size > 2) middle[found++] = deepest(part, depth);
+    }
+    for (int k = 0; k < CLICKS; k++) {
+        int i = spots[below(seed, n)];
+        if (found >= 3 && k >= 10 && k < 10 + found) {
+            int m = middle[k - 10], y = m / CELLS + below(seed, 5) - 2, x = m % CELLS + below(seed, 5) - 2; /* (nobody points that exactly) */
+            i = y >= 0 && y < CELLS && x >= 0 && x < CELLS && in[y * CELLS + x] ? y * CELLS + x : m;
+        }
+        clicks[2 * k] = ((float)(i % CELLS) + chance(seed)) / CELLS;
+        clicks[2 * k + 1] = ((float)(i / CELLS) + chance(seed)) / CELLS;
+    }
+    for (int b = 0; b < BOXES; b++)
+        for (int side = 0; side < 4; side++) {
+            int d = side & 1;
+            float off = (float)(high[d] - low[d]) * (b ? 0.08f : 0.02f) * (2 * chance(seed) - 1);
+            boxes[4 * b + side] = within(((float)(side < 2 ? low[d] : high[d]) + off) / CELLS);
+        }
+    free(spots); free(in); free(depth);
+    return 1;
+}
+
 typedef struct { const canvas *c; const view *v; float *out; const float *in; float size; } region;
 
 static inline float grey_of(float r, float g, float b) { return (1 - CHROMA) * (0.299f * r + 0.587f * g + 0.114f * b); }
@@ -641,12 +740,39 @@ static void add_way_unit(void *what, int y) {
     for (int x = 0; x < f.w; x++) votes[x] += 1;
 }
 
-/* One AI looks at one view of the photo; what it says is added to the pull, every look equally loud. Returns one of spot.h's numbers. */
-static int one_look(spot *s, team *t, canvas *c, const eye *e, const view *v, int guide) {
+/* numbers of ours as an AI wants them */
+static int hand(spot *s, OrtValue **to, void *v, size_t size, int whole, const int64_t *shape, size_t sides) {
+    size_t n = size;
+    for (size_t i = 0; i < sides; i++) n *= (size_t)shape[i];
+    return !bad(s, s->ort->CreateTensorWithDataAsOrtValue(s->info, v, n, shape, sides, whole ? ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 : ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, to));
+}
+
+/* where it saw people: from now on the pieces lie there, and that is who the AIs are asked for */
+static int people_found(spot *s, canvas *c, OrtValue *found) {
+    const OrtApi *ort = s->ort;
+    OrtTensorTypeAndShapeInfo *about = NULL;
+    float *score = NULL;
+    size_t d = 0;
+    int64_t sides[4] = {0};
+    int fine = !bad(s, ort->GetTensorMutableData(found, (void **)&score)) && !bad(s, ort->GetTensorTypeAndShape(found, &about))
+        && !bad(s, ort->GetDimensionsCount(about, &d)) && d == 4 && !bad(s, ort->GetDimensions(about, sides, 4));
+    if (about) ort->ReleaseTensorTypeAndShapeInfo(about);
+    if (!fine || sides[2] < 1 || sides[3] < 1 || sides[2] > 256 || sides[3] > 256) return 0;
+    int n = 0, all = (int)(sides[2] * sides[3]);
+    for (int i = 0; i < all; i++) n += score[i] > 0;
+    if (100 * n < all) return 0; /* next to nobody */
+    c->gh = (int)sides[2]; c->gw = (int)sides[3]; c->all = n;
+    for (int i = 0; i < all; i++) { c->who[i] = score[i] > 0; c->sure[i] = score[i]; }
+    return 1;
+}
+
+/* One AI looks at one view of the photo; what it says is added to the pull, every look equally loud. guide: it is only asked
+ * where the people are. Returns one of spot.h's numbers. */
+static int one_look(spot *s, team *t, canvas *c, const eye *e, const view *v, int guide, uint64_t *seed) {
     const OrtApi *ort = s->ort;
     ways by;
-    int answer = SPOT_NO_MEMORY;
-    OrtValue *in[3] = {NULL, NULL, NULL}, *out[3] = {NULL, NULL, NULL};
+    int answer = SPOT_NO_MEMORY, given = 0;
+    OrtValue *in[6] = {NULL}, *out[1] = {NULL};
     if (v->sent && room_for_sent(v) > c->room_sent) {
         free(c->sent);
         c->room_sent = room_for_sent(v);
@@ -656,17 +782,31 @@ static int one_look(spot *s, team *t, canvas *c, const eye *e, const view *v, in
     if (!make_ways(&by, v)) goto out;
     region p = {.c = c, .v = v};
     each(t, now_unit, &p, v->from.h);
-    show(t, c, v, &by, c->was, e->side, c->before);
-    show(t, c, v, &by, c->now, e->side, c->seen);
-    int64_t shape[4] = {1, 3, e->side, e->side}, two = 2, spot_at[2] = {v->at[0], v->at[1]};
-    size_t bytes = sizeof(float) * 3 * (size_t)e->side * e->side;
-    const char *names[3] = {"noised", "clean", "at"}, *wanted[3] = {"way", "goal", "found"};
-    int finds = guide && e->finds;
+    if (e->clean || guide) show(t, c, v, &by, c->was, e->side, c->before);
+    if (!guide) show(t, c, v, &by, c->now, e->side, c->seen);
+    float *you = c->asked, *clicks = you + 2 * PLACES, *boxes = clicks + 2 * CLICKS;
+    if (e->outline) {
+        int people = outline(c, v, e->side, you, you + PLACES);
+        if (e->asked && !questions(you, people, seed, clicks, boxes)) goto out;
+    }
+    const int64_t square[4] = {1, 3, e->side, e->side}, cells[4] = {1, 2, CELLS, CELLS}, points[2] = {CLICKS, 2}, corners[2] = {BOXES, 4}, two = 2;
+    int64_t place[2] = {v->at[0], v->at[1]};
+    const char *names[6], *wanted = guide ? "found" : "way";
     answer = SPOT_BROKEN;
-    if (bad(s, ort->CreateTensorWithDataAsOrtValue(s->info, c->seen, bytes, shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in[0]))
-        || bad(s, ort->CreateTensorWithDataAsOrtValue(s->info, c->before, bytes, shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in[1]))
-        || (e->places && bad(s, ort->CreateTensorWithDataAsOrtValue(s->info, spot_at, sizeof spot_at, &two, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &in[2])))
-        || bad(s, ort->Run(e->net, NULL, names, (const OrtValue *const *)in, 2 + (size_t)e->places, wanted, 2 + (size_t)finds, out))) goto out;
+    names[given] = "noised";
+    if (!hand(s, &in[given++], guide ? c->before : c->seen, sizeof(float), 0, square, 4)) goto out;
+    names[given] = "clean";
+    if (e->clean && !hand(s, &in[given++], c->before, sizeof(float), 0, square, 4)) goto out;
+    names[given] = "at";
+    if (e->places && !hand(s, &in[given++], place, sizeof(int64_t), 1, &two, 1)) goto out;
+    names[given] = "who";
+    if (e->outline && !hand(s, &in[given++], you, sizeof(float), 0, cells, 4)) goto out;
+    names[given] = "clicks";
+    if (e->asked && !hand(s, &in[given++], clicks, sizeof(float), 0, points, 2)) goto out;
+    if (given < 6) names[given] = "boxes";
+    if (e->asked && !hand(s, &in[given++], boxes, sizeof(float), 0, corners, 2)) goto out;
+    if (bad(s, ort->Run(e->net, NULL, names, (const OrtValue *const *)in, (size_t)given, &wanted, 1, out))) goto out;
+    if (guide) { (void)people_found(s, c, out[0]); answer = SPOT_FINE; goto out; }
     float *way = NULL;
     if (bad(s, ort->GetTensorMutableData(out[0], (void **)&way))) goto out;
     trace_back(t, c, v, &by, way, e->side, c->was);
@@ -677,29 +817,11 @@ static int one_look(spot *s, team *t, canvas *c, const eye *e, const view *v, in
         p.in = c->was; p.size = (float)((double)m / sum);
         each(t, add_way_unit, &p, v->from.h);
     }
-    if (finds) {
-        OrtTensorTypeAndShapeInfo *about = NULL;
-        float *score = NULL;
-        size_t d = 0;
-        int64_t sides[4] = {0};
-        int fine = !bad(s, ort->GetTensorMutableData(out[2], (void **)&score)) && !bad(s, ort->GetTensorTypeAndShape(out[2], &about))
-            && !bad(s, ort->GetDimensionsCount(about, &d)) && d == 4 && !bad(s, ort->GetDimensions(about, sides, 4));
-        if (about) ort->ReleaseTensorTypeAndShapeInfo(about);
-        if (fine && sides[2] > 0 && sides[3] > 0 && sides[2] <= 256 && sides[3] <= 256) {
-            int n = 0;
-            for (int64_t i = 0; i < sides[2] * sides[3]; i++) n += score[i] > 0;
-            if (100 * n >= sides[2] * sides[3]) { /* it found somebody: from now on the pieces lie where people are */
-                c->gh = (int)sides[2]; c->gw = (int)sides[3]; c->all = n;
-                for (int i = 0; i < c->gh * c->gw; i++) c->who[i] = score[i] > 0;
-            }
-        }
-    }
     answer = SPOT_FINE;
 out:
-    for (int i = 0; i < 3; i++) {
-        if (in[i]) ort->ReleaseValue(in[i]);
-        if (out[i]) ort->ReleaseValue(out[i]);
-    }
+    if (answer == SPOT_BROKEN && (strstr(s->why, "Failed to allocate") || strstr(s->why, "bad_alloc"))) answer = SPOT_NO_MEMORY;
+    for (int i = 0; i < given; i++) if (in[i]) ort->ReleaseValue(in[i]);
+    if (out[0]) ort->ReleaseValue(out[0]);
     drop_ways(&by);
     return answer;
 }
@@ -934,31 +1056,38 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
     size_t n = (size_t)d.h * d.w, square = 3 * (size_t)largest * largest;
     team t;
     gather(&t, s->threads);
-    canvas c = {.h = d.h, .w = d.w, .gh = 1, .gw = 1, .all = 1};
+    canvas c = {.h = d.h, .w = d.w, .gh = GRID, .gw = GRID, .all = GRID * GRID};
     c.photo = d.photo = malloc(n * 3 * sizeof(float)); c.room = d.room = malloc(n * sizeof(float));
     c.raw = malloc(n * 3 * sizeof(float)); c.m = calloc(n * 3, sizeof(float)); c.v = calloc(n * 3, sizeof(float));
     c.pull = calloc(n * 3, sizeof(float)); c.votes = calloc(n, sizeof(float));
     c.now = malloc(n * 3 * sizeof(float)); c.was = malloc(n * 3 * sizeof(float));
     c.mid = malloc((SCRATCH + square) * sizeof(float));
     c.seen = malloc(square * sizeof(float)); c.before = malloc(square * sizeof(float));
-    c.who = malloc(256 * 256);
+    c.who = malloc(256 * 256); c.sure = malloc(256 * 256 * sizeof(float));
+    c.asked = malloc((2 * PLACES + 2 * CLICKS + 4 * BOXES) * sizeof(float));
     d.half = malloc((size_t)height * d.w * 3 * sizeof(float));
-    if (!c.photo || !c.room || !c.raw || !c.m || !c.v || !c.pull || !c.votes || !c.now || !c.was || !c.mid || !c.seen || !c.before || !c.who || !d.half
+    if (!c.photo || !c.room || !c.raw || !c.m || !c.v || !c.pull || !c.votes || !c.now || !c.was || !c.mid || !c.seen || !c.before || !c.who || !c.sure || !c.asked || !d.half
         || !make_taps(&d.across, width, d.w, 1, 0) || !make_taps(&d.down, height, d.h, 1, 0)) goto out;
-    c.who[0] = 1;
+    for (int i = 0; i < GRID * GRID; i++) c.who[i] = 1, c.sure[i] = 1;
     each(&t, narrow_unit, &d, height);
     each(&t, lower_unit, &d, 3 * d.h);
     free(d.half); d.half = NULL;
     drop_taps(&d.across); drop_taps(&d.down);
     if (!allow(&t, &d)) goto out;
     for (size_t i = 0; i < 3 * n; i++) c.raw[i] = 0.3f * (chance(&seed) - 0.5f);
-    int together = at_most(how->together, how->looks), steps = how->looks / together;
+    if (s->eyes[0].finds) {
+        view v = {.from = {0, 0, c.h, c.w}, .h = s->eyes[0].side, .w = s->eyes[0].side};
+        answer = one_look(s, &t, &c, &s->eyes[0], &v, 1, &seed);
+        if (answer != SPOT_FINE) goto out;
+        if (told && told(who, 0, how->looks)) { answer = SPOT_STOPPED; goto out; }
+    }
+    int first = how->guide && s->count > 1, together = at_most(how->together, how->looks), steps = how->looks / together;
     for (int step = 0; step < steps; step++) {
         for (int k = 0; k < together; k++) {
             int look = step * together + k;
-            const eye *e = &s->eyes[look % s->count];
-            view v = another_view(&c, e, how->plain, how->wide, look == 0, &seed);
-            answer = one_look(s, &t, &c, e, &v, look == 0);
+            const eye *e = &s->eyes[first + look % (s->count - first)];
+            view v = another_view(&c, e, how->plain, how->wide, &seed);
+            answer = one_look(s, &t, &c, e, &v, 0, &seed);
             if (answer != SPOT_FINE) goto out;
             if (told && told(who, look + 1, steps * together)) { answer = SPOT_STOPPED; goto out; }
         }
@@ -974,23 +1103,26 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
 out:
     send_home(&t);
     free(c.photo); free(c.room); free(c.raw); free(c.m); free(c.v); free(c.pull); free(c.votes); free(c.now); free(c.was);
-    free(c.mid); free(c.seen); free(c.before); free(c.who); free(c.sent); free(d.half);
+    free(c.mid); free(c.seen); free(c.before); free(c.who); free(c.sure); free(c.asked); free(c.sent); free(d.half);
     drop_taps(&d.across); drop_taps(&d.down); drop_taps(&d.across1); drop_taps(&d.down1);
     return answer;
 }
 
 #ifdef SPOT_TEST
-/* For the tests: one view (by the seed) of a picture and the way back through it, without any AI.
- * photo, seen, back, way: 3 x h x w, 3 x side x side, 3 x h x w, 3 x side x side. Returns 1 when an app was on the way. */
-int spot_try_view(const float *photo, int h, int w, int side, int kind, float plain, float wide, uint64_t seed, float *seen, const float *way, float *back, int *about) {
+/* For the tests: one view (by the seed) of a picture and the way back through it, without any AI, and what one would be asked.
+ * photo, seen, back, way: 3 x h x w, 3 x side x side, 3 x h x w, 3 x side x side. people: a map of GRID x GRID, above 0 where
+ * somebody is; asked: 2 x CELLS x CELLS, the clicks, the boxes. Returns 1 when an app was on the way. */
+int spot_try_view(const float *photo, int h, int w, int side, int kind, float plain, float wide, uint64_t seed, float *seen, const float *way, float *back, int *about, float *people, float *asked) {
     team t;
     gather(&t, 3);
     size_t n = (size_t)h * w;
-    uint8_t one = 1;
+    uint8_t who[GRID * GRID];
     eye e = {.side = side, .kind = kind};
-    canvas c = {.h = h, .w = w, .gh = 1, .gw = 1, .all = 1, .who = &one};
+    canvas c = {.h = h, .w = w, .gh = GRID, .gw = GRID, .who = who, .sure = people};
+    for (int i = 0; i < GRID * GRID; i++) c.all += who[i] = people[i] > 0;
     c.mid = malloc((SCRATCH + 3 * (size_t)side * side) * sizeof(float));
-    view v = another_view(&c, &e, plain, wide, 0, &seed);
+    view v = another_view(&c, &e, plain, wide, &seed);
+    if (!questions(asked, outline(&c, &v, side, asked, asked + PLACES), &seed, asked + 2 * PLACES, asked + 2 * PLACES + 2 * CLICKS)) return -1;
     c.room_sent = v.sent ? room_for_sent(&v) : 0;
     c.sent = malloc(sizeof(float) * (c.room_sent + 1));
     size_t m = (size_t)v.from.h * v.from.w;

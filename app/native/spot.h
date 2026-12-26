@@ -19,6 +19,7 @@ typedef struct {
     float plain;    /* 0.2: the share of looks at the photo as it is; the others see it cropped, made smaller, saved again */
     float blur;     /* 1: the direction is smoothed so far, in pixels */
     float wide;     /* 0: the share of looks at which an AI that reads pieces is shown all of it at half the size instead */
+    int guide;      /* 0; 1: the first AI only says where people are, and no look is spent on it */
 } spot_recipe;
 
 /* Nothing learned here: the AIs come one by one, as the bytes of their files. */
@@ -29,7 +30,7 @@ int spot_add(spot *s, const void *data, size_t size);
 const char *spot_why(const spot *s);
 void spot_close(spot *s);
 
-/* Reads a recipe; 0: a word it does not know. */
+/* Reads a recipe; 0: a word it does not know. (asked, scraps, drown, fdrown: what the AIs are asked is part of their files.) */
 int spot_read(const char *words, spot_recipe *how);
 
 /* Told after every look: so many of so many are done. Another answer than 0 stops the work, and the photo stays as it was. */
