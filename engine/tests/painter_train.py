@@ -23,7 +23,7 @@ the less often the longer it takes (its odds are divided by its seconds to that 
 pieces=1: the cut-out AIs read a piece of the photo instead of all of it (cloak/real/pieces.py), several times as quick.
 drown=: how much it counts that an AI's inner picture becomes unlike the one without noise and the same everywhere
 (cloak/real/base.py, drowned), next to its answers; asked=: the share of the looks in which it has to answer at all.
-(For the cut-out AIs with pieces only.)
+(For the finders, and for the cut-out AIs when they read pieces.)
 check=: every so many seconds the same questions about the same few photos, which are kept out of the practice:
 how well the cut-outs still match the person (1 = exactly). Only this tells whether something is learned.
 """
@@ -61,7 +61,7 @@ CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
                 pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20,
-                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0)
+                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0)
 MARGIN = 32  # pixels round a piece that are edited with it and then cut off
 
 
@@ -144,7 +144,7 @@ def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plai
         (way,) = torch.autograd.grad(goal, look, retain_graph=n + 1 < len(goals))
         change = change + weight * way / (way.abs().mean() + 1e-20)
     carrier = (change * look).sum()
-    return carrier - carrier.detach() + part.detach(), still
+    return carrier - carrier.detach() + part.detach() + 10.0 * goals[0][1].detach(), still  # (so the pull does not fade once this finder is fooled)
 
 
 def wish(part, now):
@@ -362,6 +362,8 @@ def quicker(eyes, photos, rng):
     chosen = set()
     for eye in eyes:
         ways, times = [], []
+        if isinstance(eye, Pieces):  # (the test has to go through the questions as well)
+            usual, eye.sam.asked = eye.sam.asked, 1.0
         for fast in (False, True, False, True):
             if hasattr(eye, "rng"):
                 eye.rng = np.random.default_rng(5)
@@ -374,6 +376,8 @@ def quicker(eyes, photos, rng):
             times.append(time.time() - began)
             if ways[-1] is None:
                 break
+        if isinstance(eye, Pieces):
+            eye.sam.asked = usual
         if len(ways) == 4 and ways[-1] is not None:
             alike = float(F.cosine_similarity(ways[2].flatten(), ways[3].flatten(), dim=0))
             use = alike > 0.8 and times[3] < 0.85 * times[2]
@@ -453,10 +457,12 @@ def main():
         if votes:
             threshold = torch.from_numpy(allowed_map(rgb).astype(np.float32))[None, None].clamp(min=1.0)
             pull = pull / votes + how["soften"] * pull_back(noise, threshold)
-            # what the picture should change by, sent back through the painter; answers far past the end of their room are called back
-            over = F.relu(raw.abs() - 2.5).pow(2).mean()
-            (0.01 * over).backward(retain_graph=True)
-            noise.backward(pull / pull.numel() ** 0.5)
+            # what the picture should change by, sent back through the painter; answers past the end of their room
+            # (tanh: 1.5 is 0.91 of it) are called back, the louder the further, or they would never turn round again
+            (way,) = torch.autograd.grad(noise, raw, pull, retain_graph=True)
+            far = raw.detach()
+            way = way + how["hold"] * way.abs().mean() * F.relu(far.abs() - 1.5) * far.sign()
+            raw.backward(way / way.numel() ** 0.5)
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
         if swap and swap.settle(net):
@@ -470,7 +476,8 @@ def main():
             log.append(size + 20 * math.log10(more))
             groups = [np.mean([v for e in g for v in seen.get(e.name, [])] or [np.nan]) for g in (eyes[: len(cutters)], eyes[len(cutters) :])]
             asked = ", ".join(f"{np.mean(parts[k]):.2f} ({n})" for k, n in ((True, "cut-outs"), (False, "finders")) if k in parts)
-            print(f"{time.time() - began:6.0f}s step {step}: still found {100 * groups[0]:.0f} (cut-outs) {100 * groups[1]:.0f} (finders) in 100, noise {np.mean(log[-5:]):.1f} dB, {(time.time() - said) / how['say']:.1f} s a step, to bring down {asked}", flush=True)
+            full = 100 * float((raw.detach().abs() > 2).float().mean())
+            print(f"{time.time() - began:6.0f}s step {step}: {full:.0f} in 100 at the limit, still found {100 * groups[0]:.0f} (cut-outs) {100 * groups[1]:.0f} (finders) in 100, noise {np.mean(log[-5:]):.1f} dB, {(time.time() - said) / how['say']:.1f} s a step, to bring down {asked}", flush=True)
             seen, said, parts = {}, time.time(), {}
         if check and time.time() - checked > how["check"]:
             check.say(net)

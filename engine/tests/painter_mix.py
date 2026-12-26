@@ -1,6 +1,6 @@
 """Brings together what many practising machines learned (painter_train.py, shelf=<number>).
 
-    python painter_mix.py <shelf number> <out folder> workers=18 minutes=300 [until=<time>] [every=100] [start=...] [width=.. depths=..]
+    python painter_mix.py <shelf number> <out folder> workers=18 minutes=300 [until=<time>] [every=100] [swing=0.5] [start=...] [width=.. depths=.. skin=..]
 
 Every machine first says that it is there; then, every few minutes, it puts what it CHANGED in its
 painter on a shelf: a draft release of this repository, which only the repository's own jobs can
@@ -10,6 +10,9 @@ as mix_0001.pt, mix_0002.pt, ...; the machines go on from the newest of those. A
 silent for long no longer counts. The painter as it stands is saved
 as <out folder>/painter.pt after every round; the program ends when every machine has sent its
 last change, or when the time is up (until=: in seconds since 1970).
+The mean of what 18 machines learned moves no faster than one machine, it only errs less. With swing= above 0 the
+painter goes on in the direction the machines kept agreeing on: the pace of the last rounds, times swing, is added
+once more (momentum of the outer steps, as in Douillard et al., "DiLoCo", 2023).
 Needs the gh program and GH_TOKEN; REPO is owner/name.
 """
 from __future__ import annotations
@@ -87,7 +90,7 @@ def main():
     from cloak import painter
 
     shelf, out, rest = Shelf(sys.argv[1]), Path(sys.argv[2]), []
-    mine = {"workers": 2, "minutes": 60.0, "until": 0.0, "every": 100.0}
+    mine = {"workers": 2, "minutes": 60.0, "until": 0.0, "every": 100.0, "swing": 0.0}
     for word in sys.argv[3:]:
         k, v = word.split("=", 1)
         if k in mine:
@@ -98,6 +101,7 @@ def main():
     how = P.settings(rest)
     net = P.beginning(how)
     sums = {k: v.detach().clone() for k, v in net.state_dict().items()}
+    pace = {k: torch.zeros_like(v) for k, v in sums.items()}
     began, count, over, used, heard, practised = time.time(), 0, set(), set(), {}, set(P.met_before(how))
     end = mine["until"] or began + 60 * mine["minutes"]
 
@@ -122,17 +126,22 @@ def main():
             heard.update({int(change["worker"]): time.time() for _, change in changes})
             # the machines at work; those that are through count as well: all stop at the same moment, and the last hand-ins come one after the other
             counted = max(1, sum(time.time() - t < SILENT for t in heard.values()))
+            moved, good = {k: torch.zeros_like(v) for k, v in sums.items()}, 0
             for name, change in changes:
                 worker = int(change["worker"])
                 if all(bool(torch.isfinite(v).all()) for v in change["weights"].values()):
+                    good += 1
                     for k, v in change["weights"].items():
-                        sums[k] += v / counted
+                        moved[k] += v / counted
                     practised.update(change.get("practised", []))
                 else:
                     print(f"    machine {worker} sent numbers that are none: left out", flush=True)
                 used.add(title(name))
                 if change["last"]:
                     over.add(worker)
+            for k, v in moved.items():  # (a round is one change from every machine; these are good / counted of a round)
+                pace[k] = mine["swing"] ** (good / counted) * pace[k] + v
+                sums[k] += v + mine["swing"] * good / counted * pace[k]
             if not fresh:
                 for name in twice:
                     shelf.drop(there[name])

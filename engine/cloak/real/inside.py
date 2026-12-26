@@ -71,7 +71,8 @@ class Inside:
         for h in hooks:
             h.remove()
         if self.program:
-            seen = [(name, self._shape(t)) for name, t in self.net.watched.items()]
+            still = {o for s in self.net.file.steps if s.name == "DEQUANTIZE" for o in s.outputs} if isinstance(self.net, Lite) else set()  # (its weights, unpacked)
+            seen = [(name, self._shape(t)) for name, t in self.net.watched.items() if name not in still]
             self.net.watched = {}
         last = {}
         for name, shape in seen:

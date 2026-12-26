@@ -439,7 +439,7 @@ class RealSam(Segmenter):
         enc = self._encoded(x)
         feats = self.feature_maps(enc)
         if self.apart is not None:
-            here = [f.detach().mean((2, 3), keepdim=True) for f in feats]
+            here = [f.detach().float().mean((2, 3), keepdim=True) for f in feats]
             self.common = here if self.common is None else [0.9 * c + 0.1 * h for c, h in zip(self.common, here)]
             if rng.random() >= self.asked:
                 return self._only_drowned(feats, x)

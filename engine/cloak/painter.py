@@ -91,6 +91,25 @@ class Painter(nn.Module):
         return F.pixel_shuffle(x if self.skin is None else x + repeated(self.skin, x.shape[-2:]), 4)
 
 
+class Held(torch.autograd.Function):
+    """tanh, but the way back stays open: where it is flat, a pull that leads away from the limit still arrives.
+    (With the plain one a painter ran into its limits within a minute and learned nothing from then on.)"""
+
+    OPEN = 0.5
+
+    @staticmethod
+    def forward(ctx, raw):
+        held = torch.tanh(raw)
+        ctx.save_for_backward(raw, held)
+        return held
+
+    @staticmethod
+    def backward(ctx, pull):
+        raw, held = ctx.saved_tensors
+        slope = 1.0 - held * held
+        return pull * torch.where(pull * raw > 0, slope.clamp(min=Held.OPEN), slope)
+
+
 def allowance(photo, strength=STRENGTH):
     """How far each pixel may move, in 0..1 units (1 x 1 x h x w)."""
     return budget_map(photo, torch.ones_like(photo[:, :1]), strength)
@@ -101,7 +120,7 @@ def drawn(net, photo, room):
     h, w = photo.shape[-2:]
     spare = (0, -w % UNIT, 0, -h % UNIT)
     raw = net(F.pad(photo, spare, mode="replicate"), F.pad(room, spare, mode="replicate"))[..., :h, :w]
-    noise = torch.tanh(raw)
+    noise = Held.apply(raw)
     noise = (1.0 - CHROMA) * luma(noise) + CHROMA * noise
     return noise * room, raw
 
