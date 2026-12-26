@@ -20,6 +20,9 @@ on:
       exam_more:
         description: 'further settings (engine/tests/painter_exam.py)'
         default: ''
+      spots:
+        description: 'noise worked out on the spot, as <name>:<recipe>,... (engine/tests/painter_spot.py); a painter above is there as ../made/<name>/painter.pt'
+        default: ''
       strangers:
         description: '1 = the three finders that share nothing with the practised ones can be asked too: detr, convnext, clipseg'
         default: ''
@@ -81,10 +84,12 @@ jobs:
           cd engine
           python -u tests/painter_masks.py ../exam threads=4
           PAINTERS=$(jq -r '[.[] | .name + ":../made/" + .name + "/painter.pt"] | join(",")' <<< "$LIST")
+          if [ -n "$SPOTS" ]; then PAINTERS="${PAINTERS:+$PAINTERS,}$SPOTS"; fi
           # shellcheck disable=SC2086
           python -u tests/painter_exam.py ../exam ../out "painters=$PAINTERS" "photos=$PHOTOS" "skip=$SKIP" "more=$MORE" threads=4 $FURTHER
         env:
           LIST: ${{ inputs.painters }}
+          SPOTS: ${{ inputs.spots }}
           PHOTOS: ${{ inputs.photos }}
           SKIP: ${{ matrix.skip }}
           MORE: ${{ inputs.more }}

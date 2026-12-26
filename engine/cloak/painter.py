@@ -193,14 +193,18 @@ def paint(net, rgb, more=1.0, seed=None):
         photo = working_copy(rgb)
         room = allowance(photo) * more
         noise, _ = drawn(net, photo, room, new_plan(net, photo, secrets.randbits(64) if seed is None else seed))
-        full = rgb.shape[:2]
-        if tuple(noise.shape[-2:]) != tuple(full):
-            # the NOISE is stretched, never the photo; stretching overshoots at sharp turns, so the allowance is laid on again
-            top = F.interpolate(room, size=full, mode="bilinear", align_corners=False)
-            noise = F.interpolate(noise, size=full, mode="bicubic", align_corners=False, antialias=True)
-            noise = torch.maximum(torch.minimum(noise, top), -top)
-        added = noise[0].permute(1, 2, 0).numpy() * 255.0
-    return np.clip(np.rint(rgb.astype(np.float32) + added), 0, 255).astype(np.uint8)
+        return laid_on(rgb, noise, room)
+
+
+def laid_on(rgb, noise, room):
+    """The photo in its own size with the noise that was drawn at the canvas's size."""
+    full = rgb.shape[:2]
+    if tuple(noise.shape[-2:]) != tuple(full):
+        # the NOISE is stretched, never the photo; stretching overshoots at sharp turns, so the allowance is laid on again
+        top = F.interpolate(room, size=full, mode="bilinear", align_corners=False)
+        noise = F.interpolate(noise, size=full, mode="bicubic", align_corners=False, antialias=True)
+        noise = torch.maximum(torch.minimum(noise, top), -top)
+    return np.clip(np.rint(rgb.astype(np.float32) + noise[0].permute(1, 2, 0).numpy() * 255.0), 0, 255).astype(np.uint8)
 
 
 def save(net, path, **notes):

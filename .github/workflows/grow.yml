@@ -1,0 +1,52 @@
+name: grow
+
+# Makes painters with a network out of patterns that a run of "fast" taught alone (engine/tests/painter_grow.py).
+# The next run of "fast" goes on from them (start_run = the number of this run). Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: 'number of the run of "fast" that taught the patterns'
+        required: true
+      made:
+        description: 'JSON list, one entry per new painter: [{"name":"m32","from":"s64 sread","more":"mix=32"}] (it begins by drawing the first one)'
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  grow:
+    name: ${{ matrix.made.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        made: ${{ fromJSON(inputs.made) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: painter-*
+          path: old
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - env:
+          FROM: ${{ matrix.made.from }}
+          MORE: ${{ matrix.made.more }}
+        run: |
+          case "$FROM" in *[!A-Za-z0-9_\ -]*|"") echo "odd names"; exit 1;; esac
+          OLD=()
+          for name in $FROM; do OLD+=("old/painter-$name/painter.pt"); done
+          mkdir -p out
+          # shellcheck disable=SC2086
+          python -u engine/tests/painter_grow.py out/painter.pt "${OLD[@]}" $MORE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: painter-${{ matrix.made.name }}
+          path: out/painter.pt
+          retention-days: 10

@@ -23,7 +23,8 @@ the less often the longer it takes (its odds are divided by its seconds to that 
 pieces=1: the cut-out AIs read a piece of the photo instead of all of it (cloak/real/pieces.py), several times as quick.
 drown=: how much it counts that an AI's inner picture becomes unlike the one without noise and the same everywhere
 (cloak/real/base.py, drowned), next to its answers; asked=: the share of the looks in which it has to answer at all.
-(For the finders, and for the cut-out AIs when they read pieces.)
+(For the finders, and for the cut-out AIs when they read pieces.) centred=: so much of drown is about what tells the photo's
+places apart, not about what they have in common (for one photo, MobileSAM, 12 steps: match 29 instead of 48 and 30 as against 28).
 kinds=: with more than one texture the noise is laid out in fake patches (cloak/patches.py), anew in every step. The goals
 are then: every place looks like its own texture and unlike the others; a tap or a box returns the fake patch there and not the
 person (an empty answer is no good, the app would take the whole photo); a finder takes the patches of the first texture for people.
@@ -72,7 +73,7 @@ CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
                 pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20,
-                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0, kinds=1, fakes=0.5, tell=1.0, scraps=0, lines=4.0, readers="", reading=0.15, level=0, mix=0, bank_lr=10.0)
+                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0, kinds=1, fakes=0.5, tell=1.0, scraps=0, lines=4.0, readers="", reading=0.15, level=0, mix=0, bank_lr=10.0, centred=0.0)
 MARGIN = 32  # pixels round a piece that are edited with it and then cut off
 
 
@@ -109,7 +110,7 @@ def edited(look, who, eye, rng, cleaned, plain):
     return look, who
 
 
-def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15, inner=None, drown=0.0, asked=1.0, plan=None, kinds=1, fakes=0.5, tell=1.0, scraps=0):
+def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15, inner=None, drown=0.0, asked=1.0, plan=None, kinds=1, fakes=0.5, tell=1.0, scraps=0, centred=0.0):
     """One practice AI looks at the picture through one random edit:
     (what to bring down, the share of the person it still finds, or None when it was not asked).
     inner: the finder's inner picture (cloak/real/inside.py); then that has to be drowned as well.
@@ -144,7 +145,7 @@ def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plai
                 before = eye.maps(clean[0])
             maps = eye.maps(look)
         if plan is None:
-            goal = drowned(maps, before, eye.average(maps))
+            goal = drowned(maps, before, eye.average(maps), centred)
         else:
             shares = shares_of(patch, plan.kind, kinds, [m.shape[-2:] for m in maps])
             goal = patched(maps, before, eye.average(maps, shares), shares, tell)
@@ -175,7 +176,7 @@ def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plai
         return part, still
     maps = inner.maps()
     if plan is None:
-        goals = [(drown, drowned(maps, before, inner.average(maps)))]
+        goals = [(drown, drowned(maps, before, inner.average(maps), centred))]
     else:  # (its places cover the photo; EoMT has the photo in the corner of a square)
         h, w = patch.shape[-2:]
         whole = F.pad(patch, (0, max(h, w) - w, 0, max(h, w) - h)) if eye.name == "eomt" and shrink is None else patch
@@ -498,7 +499,7 @@ def main():
         eyes = [Pieces(e) if isinstance(e, Pointed) and can(e.sam) else e for e in eyes]
         for e in eyes:
             if isinstance(e, Pieces):
-                e.sam.feature_weight, e.sam.asked = how["drown"], how["asked"]
+                e.sam.feature_weight, e.sam.asked, e.sam.centred = how["drown"], how["asked"], how["centred"]
     inner = {e.name: Inside(e) for e in eyes[len(cutters) :]} if how["drown"] else {}
     for name, one in inner.items():
         print(f"    {name}'s inner picture: {one}", flush=True)
@@ -547,7 +548,7 @@ def main():
             eye = group[int(rng.choice(len(group), p=odds / odds.sum()))]
             looked = time.time()
             pointed = eye in eyes[: len(cutters)]
-            part, still = one_look(now, photo, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"], inner.get(eye.name), how["drown"], how["asked"], plan if net.kinds > 1 else None, net.kinds, how["fakes"], how["tell"], how["scraps"])
+            part, still = one_look(now, photo, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"], inner.get(eye.name), how["drown"], how["asked"], plan if net.kinds > 1 else None, net.kinds, how["fakes"], how["tell"], how["scraps"], how["centred"])
             parts.setdefault(pointed if group is not readers else None, []).append(float(part))
             if still is not None:
                 left[eye.name] += 0.1 * (still - left[eye.name])

@@ -138,14 +138,22 @@ def soften(out, share):
     return out * share + (out * (1.0 - share)).detach()
 
 
-def drowned(feats, clean, common):
+def drowned(feats, clean, common, centred=0.0):
     """How far an inner picture is from being drowned by the noise (4 to 0): it should be unlike the one without noise,
     and everywhere the same, whatever the photo. (Noise that must work on every photo hardly learns from "this answer
     must be wrong", because every photo pulls another way: Han et al., "SAM meets UAP", 2023, who use a contrastive
-    loss. Here `common` is the average place in the pictures with noise so far.)"""
-    far = sum(1.0 + F.cosine_similarity(f, c, dim=1).mean() for f, c in zip(feats, clean))
-    same = sum(1.0 - F.cosine_similarity(f, m.expand_as(f), dim=1).mean() for f, m in zip(feats, common))
-    return (far + same) / len(feats)
+    loss. Here `common` is the average place in the pictures with noise so far.)
+    centred: so much of the goal is about what tells the photo's places apart (each less the photo's average place), not
+    about what they all have in common anyway: that is what a cut-out goes by."""
+    left = 0.0
+    if centred < 1.0:
+        far = sum(1.0 + F.cosine_similarity(f, c, dim=1).mean() for f, c in zip(feats, clean))
+        same = sum(1.0 - F.cosine_similarity(f, m.expand_as(f), dim=1).mean() for f, m in zip(feats, common))
+        left = (1.0 - centred) * (far + same)
+    if centred > 0.0:
+        middles = [c.mean((2, 3), keepdim=True) for c in clean]
+        left = left + centred * 2.0 * sum(1.0 + F.cosine_similarity(f - m, c - m, dim=1).mean() for f, c, m in zip(feats, clean, middles))
+    return left / len(feats)
 
 
 def shares_of(patch, kind, kinds, sizes):
@@ -266,6 +274,7 @@ class RealSam(Segmenter):
     apart = None  # practice for the painter: the model's inner picture of the same look without noise (feature_maps); see drowned() (weighed by feature_weight)
     common = None  # and the average place in its inner pictures with noise so far, one for every picture
     asked = 1.0  # share of the looks in which the questions are asked as well; in the others only the inner picture counts (needs `apart`)
+    centred = 0.0  # so much of the goal for the inner picture is about what tells the photo's places apart (drowned())
     tell = 1.0  # with fake patches: the weight of "the textures are to be told apart" (patched())
     scraps = False  # without fake patches: the best answer to a click is a small scrap round it, instead of anything without you, nothing included
     face_goal = "hide"  # what a face-aimed answer must be: "hide" = without the face; "spoil" = without the face OR half not-you (see hide_terms)
@@ -482,7 +491,7 @@ class RealSam(Segmenter):
             if patch is None:
                 here = [f.detach().float().mean((2, 3), keepdim=True) for f in feats]
                 self.common = here if self.common is None else [0.9 * c + 0.1 * h for c, h in zip(self.common, here)]
-                inner = drowned(feats, self.apart, self.common)
+                inner = drowned(feats, self.apart, self.common, self.centred)
             else:
                 (h, w), sizes = photo_extent(x), [f.shape[-2:] for f in feats]
                 shares = shares_of(patch[..., :h, :w] if self.stretched else patch, scene.kind, scene.kinds, sizes)
