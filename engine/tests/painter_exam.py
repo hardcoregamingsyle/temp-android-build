@@ -1,7 +1,7 @@
 """How well does the painter protect photos it never saw? Many photos, asked like a sticker app asks.
 
     python painter_exam.py <photos folder> <out folder> painters=<name>:<file>,... [photos=12] [skip=0] [more=1.0]
-                           [travels=a,b] [cutters=a,b] [finders=a,b|none] [met=a,b] [camera=4000] [threads=4]
+                           [travels=a_b,c] [cutters=a,b] [finders=a,b|none] [met=a,b] [camera=4000] [threads=4]
 
 Several painters are asked about the same photos in one go; each gets its <out folder>/<name>.json.
 The folder holds photos with a map of their people (painter_masks.py). Each photo is treated as on
@@ -82,7 +82,9 @@ def main():
     nets = {name: painter.load(file) for name, file in (word.split(":", 1) for word in how["painters"].split(","))}
     practised = {name: how["met"].split(",") if how["met"] else P.met(notes) for name, (_, notes) in nets.items()}
     names = sorted(n for f in folder.glob("kept_*.json") for n in json.loads(f.read_text()))[int(how["skip"]) :][: int(how["photos"])]
-    travels, cutters = how["travels"].split(","), how["cutters"].split(",")
+    travels, cutters = how["travels"].replace("_", " ").split(","), how["cutters"].split(",")
+    if set(travels) - set(R.BATTERY):
+        raise SystemExit(f"unknown travels: {set(travels) - set(R.BATTERY)}")
     finders = [] if how["finders"] == "none" else how["finders"].split(",")
     R.with_extra(cutters)
     missing = [c for c in cutters if c not in R.MODELS]
