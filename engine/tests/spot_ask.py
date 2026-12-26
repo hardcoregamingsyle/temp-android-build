@@ -123,10 +123,11 @@ def main():
                 points = clicks[5 * q : 5 * q + 5] if q < 3 else clicks[15:] if q == 3 else None
                 points, box = points if points is None else [(u * side, v * side) for u, v in points.tolist()], None if q < 4 else tuple(v * side for v in boxes[q - 4].tolist())
                 theirs = torch.cat(eye._answers(enc, points, box), 1)
-                ours = mine[q : q + 1, 1:] if theirs.shape[1] == 3 else mine[q : q + 1, :1]
                 small = F.interpolate(theirs, size=(CELLS, CELLS), mode="area")
+                which = int((small - mine[q : q + 1]).abs().mean((2, 3)).argmin()) if theirs.shape[1] == 1 else -1  # (SAM 2.1 may take another one)
+                ours = mine[q : q + 1, 1:] if which < 0 else mine[q : q + 1, which : which + 1]
                 both = ((small > 0) & (ours > 0)).sum() / ((small > 0) | (ours > 0)).sum().clamp(min=1)
-                print(f"{name}, question {q + 1}: {theirs.shape[1]} answers, apart by {float((small - ours).abs().mean()):.3f} on average (their size {float(small.abs().mean()):.1f}), alike {float(both):.3f}", flush=True)
+                print(f"{name}, question {q + 1}: {theirs.shape[1]} answers{'' if which < 0 else f' (number {which})'}, apart by {float((small - ours).abs().mean()):.3f} on average (their size {float(small.abs().mean()):.1f}), alike {float(both):.3f}", flush=True)
 
 
 if __name__ == "__main__":

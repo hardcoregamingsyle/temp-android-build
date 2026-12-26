@@ -1,7 +1,7 @@
 """Writes down one look of a small AI at a photo, there and back, as an .onnx file: what the phone runs (app/native/spot.c).
 
     python spot_export.py <folder> mobilesam,efficientsam,sam2,efficientvit,u2netp [asked=1] [check] [whole] [halves]
-    python spot_export.py <folder> <recipe file>                                    (its words ais, asked, scraps and drown count)
+    python spot_export.py <folder> <recipe file>                                    (its words ais, asked, scraps, drown and guide count)
 
 A cut-out AI reads a piece of the photo, a finder of people all of it. What goes in: the picture with noise and the one
 without (1 x 3 x side x side, 0..1) and, for some, where the piece lies ("at", in 32nds of the photo). What comes out: "way",
@@ -12,6 +12,7 @@ kept in half precision (whole: in full). halves: the large products are worked o
 asked=1: a cut-out AI is also asked for the person (spot_ask.py); then the file wants to know where to click ("clicks", "boxes",
 in shares of the AI's square) and where the person and the photo are ("who", in cells). scraps=1: it should answer with a scrap.
 drown=0: only the questions count, and the picture without noise is not needed.
+guide=1: the first of them is only asked where the people are, so its file holds the way there and no way back.
 check: the usual runner does the file, and both must give the same.
 """
 from __future__ import annotations
@@ -439,12 +440,17 @@ def _places(sam):
     return None
 
 
-def look_of(name, centred=1.0, loud=1.0, asked=0, scraps=0, drown=1.0):
+def look_of(name, centred=1.0, loud=1.0, asked=0, scraps=0, drown=1.0, guide=False):
     """One look of an AI as a function of tensors alone, and what is needed to write it down. loud: the way back comes so many
     times larger (half precision knows no very small numbers)."""
     if name not in R.MODELS:
         (eye,) = finder_team([name])
         inner = Inside(eye)
+        coarse = lambda found: found if found.shape[-1] <= 128 else F.avg_pool2d(found, max(1, found.shape[-1] // 64))  # noqa: E731
+        for p in eye.net.parameters() if hasattr(eye.net, "parameters") else ():
+            p.requires_grad_(False)
+        if guide:
+            return (lambda photo: (coarse(eye.score_at(photo).float()),)), dict(side=eye.side, kind="whole", ends=("found",), place=None, wants=("noised",))
 
         def look(noised, clean):
             with torch.no_grad():
@@ -453,10 +459,7 @@ def look_of(name, centred=1.0, loud=1.0, asked=0, scraps=0, drown=1.0):
             maps = inner.maps()
             goal = drowned(maps, before, [m.detach().mean((2, 3), keepdim=True) for m in maps], centred)
             (way,) = torch.autograd.grad(goal * loud, noised)
-            return way, goal, found if found.shape[-1] <= 128 else F.avg_pool2d(found, max(1, found.shape[-1] // 64))
-
-        for p in eye.net.parameters() if hasattr(eye.net, "parameters") else ():
-            p.requires_grad_(False)
+            return way, goal, coarse(found)
         return look, dict(side=eye.side, kind="whole", ends=("way", "goal", "found"), place=None, wants=("noised", "clean"))
     sam = Pieces(Pointed(R.MODELS[name](), seed=1, face=True)).sam
     side = sam.input_size
@@ -521,9 +524,9 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(3)
     torch.manual_seed(0)
-    for name in names:
+    for i, name in enumerate(names):
         began = time.time()
-        look, how = look_of(name, loud=4096.0 if "halves" in further else 1.0, **goals)
+        look, how = look_of(name, loud=4096.0 if "halves" in further else 1.0, guide=i == 0 and float(words.get("guide", 0)) > 0, **goals)
         side, given = how["side"], how["place"]
         clean = F.interpolate(torch.rand(1, 3, side // 13, side // 13), size=(side, side), mode="bicubic").clamp(0, 1)
         noised = (clean + 0.06 * torch.randn_like(clean)).clamp(0, 1).requires_grad_(True)
@@ -555,6 +558,9 @@ def main():
             right = [v.detach().numpy() for v in look(*examples)]
             slow = time.time() - began
             alike = float((got[0] * right[0]).sum() / (np.linalg.norm(got[0]) * np.linalg.norm(right[0])))
+            if len(got) == 1:
+                print(f"  only where the people are: {np.abs(got[0] - right[0]).max():.1e} apart at most, alike {alike:.4f}, a map of {got[0].shape[-2]} x {got[0].shape[-1]}; {min(took):.2f} s, PyTorch {slow:.2f} s; ready in {ready:.1f} s", flush=True)
+                continue
             print(f"  goal {float(got[1]):.5f}, PyTorch {float(right[1]):.5f}; the way back differs by {np.abs(got[0] - right[0]).max() / np.abs(right[0]).max():.1e} of its largest number, alike {alike:.4f};"
                   + (f" people {np.abs(got[2] - right[2]).max():.1e} apart, a map of {got[2].shape[-2]} x {got[2].shape[-1]};" if len(got) > 2 else "")
                   + f" {min(took):.2f} s a look, PyTorch {slow:.2f} s; ready in {ready:.1f} s", flush=True)

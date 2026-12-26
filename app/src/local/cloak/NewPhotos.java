@@ -17,6 +17,7 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 
 import java.util.ArrayList;
@@ -37,6 +38,7 @@ public final class NewPhotos extends JobService {
     private static final int MOST_TRIES = 3;
     private static final long LATER = 20 * 60 * 1000L; // what did not work is tried again then
     private static final long SOON = 5 * 1000L; // the phone stops such work after ten minutes: go on
+    private static final long WHOLE_TURN = 9 * 60 * 1000L; // who had that long and was not done, is slow
 
     // How a round ended.
     private static final int ALL_DONE = 0;
@@ -151,14 +153,14 @@ public final class NewPhotos extends JobService {
     }
 
     /** Protects what is new, also what comes while it works, and says how it went. */
-    private int round(Context app) {
+    private int round(final Context app) {
         synchronized (LOCK) {
             working = true;
             final Prefs prefs = new Prefs(app);
             Painter.Progress progress = new Painter.Progress() {
                 @Override
                 public boolean stop(int over, int looks) {
-                    return stop || prefs.since() == 0;
+                    return stop || prefs.since() == 0 || !plugged(app);
                 }
             };
             int done = 0;
@@ -186,7 +188,9 @@ public final class NewPhotos extends JobService {
                         Uri photo = ContentUris.withAppendedId(GALLERY, id);
                         // Counted before the work: a photo that makes the app stop is not begun for ever.
                         int tries = prefs.addTry(id);
-                        String words = "Something went wrong with a photo.";
+                        String words = "It took too long, or something went wrong. "
+                                + "Open Cloak and pick the photo there.";
+                        long begunAt = SystemClock.elapsedRealtime();
                         boolean fine = false;
                         if (tries <= MOST_TRIES) {
                             try {
@@ -196,7 +200,10 @@ public final class NewPhotos extends JobService {
                                 fine = true;
                                 done++;
                             } catch (Painter.Stopped e) {
-                                prefs.forgetTries(id);
+                                // Not the photo's fault, unless it had all the time there is.
+                                if (SystemClock.elapsedRealtime() - begunAt < WHOLE_TURN) {
+                                    prefs.forgetTries(id);
+                                }
                                 return CUT_SHORT;
                             } catch (Exception e) {
                                 words = PlainException.words(e);

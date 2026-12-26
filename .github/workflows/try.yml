@@ -1,0 +1,54 @@
+name: try
+
+# Runs one of the small measuring scripts of engine/tests on the exam photos. Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: 'a script of engine/tests that takes the folder of photos first, without .py'
+        required: true
+      given:
+        description: 'its further settings'
+        default: ''
+      parts:
+        description: 'JSON list, one entry per machine: how many of the photos it skips'
+        default: '[0]'
+      photos:
+        description: 'exam photos to fetch and mark'
+        default: '100'
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: ${{ inputs.script }} ${{ matrix.skip }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        skip: ${{ fromJSON(inputs.parts) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - run: python3 -I ci/get_practice.py exam exam "$PHOTOS"
+        env:
+          PHOTOS: ${{ inputs.photos }}
+      - name: Measure
+        run: |
+          case "$SCRIPT" in *[!a-z_]*|"") echo "odd name"; exit 1;; esac
+          cd engine && python -u tests/painter_masks.py ../exam threads=4 > /dev/null
+          # shellcheck disable=SC2086
+          python -u "tests/$SCRIPT.py" ../exam "skip=$SKIP" $GIVEN
+        env:
+          SCRIPT: ${{ inputs.script }}
+          GIVEN: ${{ inputs.given }}
+          SKIP: ${{ matrix.skip }}
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"

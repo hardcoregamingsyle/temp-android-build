@@ -24,7 +24,7 @@ on:
         description: 'noise worked out on the spot, as <name>:<recipe>,... (engine/tests/painter_spot.py); a painter above is there as ../made/<name>/painter.pt'
         default: ''
       phone:
-        description: 'cut-out AIs and finders (a,b,c) whose looks are written down for the phone code; a recipe with c=../libspot.so;in=../looks;... then uses it'
+        description: 'a recipe whose looks are written down for the phone code (app = app/recipe.txt); a spot with c=../libspot.so;in=../looks;<recipe> then uses them'
         default: ''
       strangers:
         description: '1 = the three finders that share nothing with the practised ones can be asked too: detr, convnext, clipseg'
@@ -86,7 +86,8 @@ jobs:
         if: inputs.phone != ''
         run: |
           bash ci/spot_lib.sh
-          cd engine && python -u tests/spot_export.py ../looks "$PHONE"
+          if [ "$PHONE" = app ]; then cp app/recipe.txt phone.txt; else printf '%s' "$PHONE" > phone.txt; fi
+          cd engine && python -u tests/spot_export.py ../looks ../phone.txt
         env:
           PHONE: ${{ inputs.phone }}
           PYTHONWARNINGS: ignore

@@ -128,13 +128,14 @@ def main():
     if missing:
         raise SystemExit(f"not here: {', '.join(missing)}")
     sams, began = {n: R.MODELS[n]() for n in cutters}, time.time()
-    rows, sizes = {n: [] for n in nets}, {n: [] for n in nets}
+    rows, sizes, shares = {n: [] for n in nets}, {n: [] for n in nets}, []
     threads = torch.get_num_threads()
     eyes = {n: judge(n, None, None, threads) for n in finders if n not in PHONE_FINDERS}  # (Google's are set up anew on every photo)
     for number, name in enumerate(names, 1):
         rgb = R.load_photo(folder / f"{name}.jpg")
         who = np.asarray(Image.open(folder / f"{name}.png").convert("L")) & P.PEOPLE
         untouched, pictures = None, []
+        shares.append(round(float((who > 0).mean()), 3))
         for n, (net, _) in nets.items():
             untouched, done, size = on_the_phone(net, rgb, float(how["more"]), int(how["camera"]), zlib.crc32(name.encode()))  # (the untouched one is the same every time)
             pictures.append(done)
@@ -163,7 +164,7 @@ def main():
         print(f"photo {number} of {len(names)}, {', '.join(f'{n} {s[-1]:.1f}' for n, s in sizes.items())} dB, {time.time() - began:.0f}s", flush=True)
     out.mkdir(parents=True, exist_ok=True)
     for n, (_, notes) in nets.items():
-        exam = {"painter": notes, "more": float(how["more"]), "met": practised[n], "camera": int(how["camera"]), "db": sizes[n], "photos": names, "rows": rows[n]}
+        exam = {"painter": notes, "more": float(how["more"]), "met": practised[n], "camera": int(how["camera"]), "db": sizes[n], "photos": names, "share": shares, "rows": rows[n]}
         (out / f"{n}.json").write_text(json.dumps(exam))
         if getattr(nets[n][0], "took", None):
             print(f"\n{n}: {np.mean(nets[n][0].took):.0f} s a photo on this machine")

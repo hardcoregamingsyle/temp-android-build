@@ -37,7 +37,7 @@ jobs:
           tr -d '\r\n' < app/recipe.txt > app/assets/looks/recipe.txt
           if [ -n "$LOOKS" ]; then sed -i "s/looks=[0-9]*/looks=$((LOOKS))/" app/assets/looks/recipe.txt; fi
           cat app/assets/looks/recipe.txt; echo
-          cd engine && python -u tests/spot_export.py ../app/assets/looks "$(tr ';' '\n' < ../app/recipe.txt | sed -n 's/^ais=//p' | tr -d '\r' | tr '+' ',')"
+          cd engine && python -u tests/spot_export.py ../app/assets/looks ../app/assets/looks/recipe.txt
         env:
           LOOKS: ${{ inputs.looks }}
           PYTHONWARNINGS: ignore

@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 import java.util.ArrayList;
@@ -24,6 +25,7 @@ public final class WorkService extends Service {
     static final String STOP = "local.cloak.STOP";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService HAND = Executors.newSingleThreadExecutor();
+    private static final long AWAKE = 30 * 60 * 1000L; // begins anew with every look
 
     // The photos picked together, on their way or done last. Main thread only.
     private static int all;
@@ -33,6 +35,8 @@ public final class WorkService extends Service {
     private static float begunAt; // how many photos were done when the clock was started
     private static long clock; // 0 = not running: getting ready takes no share of a photo
     private static String problem = "";
+    private static boolean told; // the message at the end was shown already
+    private static PowerManager.WakeLock awake; // else the phone dozes off in the middle of a photo
     private static final List<Uri> made = new ArrayList<Uri>();
     private static Runnable listener;
 
@@ -119,6 +123,7 @@ public final class WorkService extends Service {
             part = 0;
             clock = 0;
             problem = "";
+            told = false;
             made.clear();
         }
         Intent intent = new Intent(context, WorkService.class);
@@ -166,6 +171,7 @@ public final class WorkService extends Service {
             return START_NOT_STICKY;
         }
         final Context app = getApplicationContext();
+        stayAwake(app);
         final Strength strength = Strength.of(intent.getStringExtra("strength"));
         final int mine = intent.getIntExtra("batch", 0);
         for (int i = 0; i < clip.getItemCount(); i++) {
@@ -188,7 +194,9 @@ public final class WorkService extends Service {
                 copy = Photos.protect(app, photo, strength, new Painter.Progress() {
                     @Override
                     public boolean stop(int done, int looks) {
-                        tell((float) done / looks);
+                        if (looks > 0) {
+                            tell((float) done / looks);
+                        }
                         return mine <= stopped;
                     }
                 });
@@ -215,6 +223,7 @@ public final class WorkService extends Service {
         MAIN.post(new Runnable() {
             @Override
             public void run() {
+                stayAwake(WorkService.this);
                 part = share;
                 if (clock == 0) { // from the first look on
                     clock = SystemClock.elapsedRealtime();
@@ -225,6 +234,16 @@ public final class WorkService extends Service {
                 changed();
             }
         });
+    }
+
+    /** Main thread. */
+    private static void stayAwake(Context context) {
+        if (awake == null) {
+            awake = context.getSystemService(PowerManager.class)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cloak:photos");
+            awake.setReferenceCounted(false);
+        }
+        awake.acquire(AWAKE);
     }
 
     private void finished(Uri copy, String trouble) {
@@ -253,17 +272,28 @@ public final class WorkService extends Service {
             stopForeground(STOP_FOREGROUND_REMOVE);
             Notices.clear(this, Notices.WORKING);
             stopSelf(latest);
-            if (listener == null) {
+            if (listener == null && !told) {
                 Notices.ready(this, made.size(), failed, problem);
+            }
+            if (awake != null) {
+                awake.release();
             }
         }
         changed();
     }
 
-    /** Newer phones allow a few hours of this a day. */
+    /** Newer phones allow a few hours of this a day. What is left is told here: the app may be gone soon. */
     @Override
     public void onTimeout(int startId, int type) {
-        stopped = batch;
+        if (busy()) {
+            stopped = batch;
+            failed = all - made.size();
+            problem = "The phone allows this work only for a few hours a day. "
+                    + "Open Cloak tomorrow and pick them again.";
+            told = true;
+            Notices.ready(this, made.size(), failed, problem);
+            changed();
+        }
         stopSelf();
     }
 

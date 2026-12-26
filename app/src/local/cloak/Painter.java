@@ -7,13 +7,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.SecureRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The noise itself. A few small AIs that cut people out of photos (assets/looks) look at the photo
  * again and again, and the C code in app/native works out from that what confuses them.
  */
 final class Painter {
-    /** Told after every look: so many of so many are done. */
+    /** Told after every look: so many of so many are done. 0 of 0: another photo is in hand still. */
     interface Progress {
         /** true = stop here; the photo stays as it was. */
         boolean stop(int done, int all);
@@ -29,6 +31,8 @@ final class Painter {
     private static final int STOPPED = 4;
     private static final String FOLDER = "looks/";
 
+    // One photo at a time, whoever asks, in the order they came. It guards what follows.
+    private static final ReentrantLock TURN = new ReentrantLock(true);
     private static boolean ready; // the C code is loaded
     private static long spot; // 0 = the AIs are not there yet
     private static String recipe; // how many looks, how large a step, and so on
@@ -37,8 +41,26 @@ final class Painter {
     private Painter() {
     }
 
-    /** Adds the noise to the picture where it lies. One photo at a time, whoever asks. */
-    static synchronized void protect(Context context, Bitmap picture, Strength strength,
+    /** Adds the noise to the picture where it lies. */
+    static void protect(Context context, Bitmap picture, Strength strength, Progress progress)
+            throws IOException {
+        try {
+            while (!TURN.tryLock(500, TimeUnit.MILLISECONDS)) {
+                if (progress.stop(0, 0)) {
+                    throw new Stopped();
+                }
+            }
+        } catch (InterruptedException e) {
+            throw new Stopped();
+        }
+        try {
+            work(context, picture, strength, progress);
+        } finally {
+            TURN.unlock();
+        }
+    }
+
+    private static void work(Context context, Bitmap picture, Strength strength,
             Progress progress) throws IOException {
         if (spot == 0) {
             wake(context);
@@ -61,11 +83,18 @@ final class Painter {
         }
     }
 
-    /** Gives the memory back while there is nothing to do. */
-    static synchronized void rest() {
-        if (spot != 0) {
-            close(spot);
-            spot = 0;
+    /** Gives the memory back when nothing is left to do. If somebody still works, they do it at their end. */
+    static void rest() {
+        if (!TURN.tryLock()) {
+            return;
+        }
+        try {
+            if (spot != 0) {
+                close(spot);
+                spot = 0;
+            }
+        } finally {
+            TURN.unlock();
         }
     }
 
