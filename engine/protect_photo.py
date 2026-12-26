@@ -37,6 +37,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 ENGINE = Path(__file__).resolve().parent
 LEVELS = ("clean", "balanced", "strong")
@@ -49,20 +50,31 @@ STEPS = 450  # practice steps of the measured run (150 for each of the three)
 # sticker button's "main subject" finder gets its own layer afterwards.
 PRACTICE = dict(finder=False, picture=0.0, picture_on_you=False, app_clicks=False, ask_mix="hard", margin=6.0, face_questions=False,
                 face_goal="hide", pay_no_attention=False, decay=1.0, skip=1.0)
-# The finder layer (cloak/finder_pass.py), as tests/finder_layer.py measured it: no pixel moved by more
-# than 2 steps of 255 (up to 8 where the person is busiest and hides it), 1 step on smooth background.
+
+
+class Layer(NamedTuple):
+    finders: tuple  # the finders it is practised on
+    how: dict  # its settings
+    time: float  # how long it takes, as a share of the first part's time (both at their full steps on the same machine)
+    pointed: tuple = ()  # cut-out AIs that take part as well (cloak/real/pointed.py), so the layer cannot undo the first part's work
+    memory: float = 0.0  # GB that must be free for it (0: no more than the first part needed)
+
+
+# The finder layer (cloak/finder_pass.py), as tests/finder_layer.py measured it: no pixel moved by more than
+# `limit` steps of 255 (up to `busiest` where the person is busiest and hides it), `plain` on smooth background.
 # A finder is only fooled when it, or a near copy, was practised on, so the best layer meets many kinds.
-# The best first: (the finders it is practised on, its settings, how long it takes as a share of the first
-# part's time, both at their full steps on the same machine). The first one whose finders are all ready on
-# this laptop is used; should it break down, the next.
-FULL = dict(limit=2.0, plain=1.0, reframe=True, busiest=8.0, looks=2)
+# The best first. The first one this laptop has all the files and the free memory for is used; should it break
+# down, the next.
+LOUDER = dict(limit=3.0, plain=1.0, reframe=True, busiest=10.0, looks=2)  # a little stronger; only with the cut-out AIs beside the finders, or it stirs up the first part's work
+FOUR = (*TEAM, "efficientvit")  # the cut-out AIs that take part in it: those practised on before, and one more kind
+FIFTEEN = ("g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "ormbg", "u2netp", "u2net", "isnet", "eomt", "tracer", "inspyrenet",
+           "g_parts", "g_touch", "modnet", "pphumanseg")
 LAYERS = (
-    (("g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "ormbg", "u2netp", "u2net", "isnet", "eomt", "tracer", "inspyrenet",
-      "g_parts", "g_touch", "modnet", "pphumanseg"), dict(steps=340, even=True, **FULL), 0.54),
-    (("u2netp", "u2net", "isnet"), dict(steps=120, even=True, **FULL), 0.23),
-    (("u2netp",), dict(steps=150, limit=2.0, plain=1.0), 0.05),
+    Layer(FIFTEEN, dict(steps=428, even=True, **LOUDER), 0.68, pointed=FOUR, memory=5.0),
+    Layer(("u2netp",), dict(steps=150, even=True, **LOUDER), 0.43, pointed=FOUR),  # needs no file beyond the usual ones
+    Layer(("u2netp",), dict(steps=150, limit=2.0, plain=1.0), 0.05),
 )
-SMALL_LAYER = LAYERS[-1][1]
+SMALL_LAYER = LAYERS[-1].how
 FACE_MOST = 1.0  # balanced: the finder layer may still change the face, by one step of 255, which nobody sees
 LONGEST = 4096  # no side of the photo longer than this
 # A photo whose longest side is shorter than this is enlarged to it first. Protected at its own
@@ -112,10 +124,17 @@ def levels_now():
 
 
 def layers_now():
-    """Those of LAYERS this laptop has everything for, the best first."""
+    """Those of LAYERS this laptop has every file for, the best first."""
+    for folder in (ENGINE / "tests", ENGINE):
+        if str(folder) not in sys.path:
+            sys.path.insert(0, str(folder))
+    import run_real as R
     from cloak.real.hard import FINDERS
 
-    return [layer for layer in LAYERS if all(FINDERS[name].ready() for name in layer[0])] or [LAYERS[-1]]
+    def here(name):
+        return name in R.MODELS or (name in R.EXTRA and R.EXTRA[name].available())
+
+    return [layer for layer in LAYERS if all(FINDERS[name].ready() for name in layer.finders) and all(map(here, layer.pointed))] or [LAYERS[-1]]
 
 
 class Progress:
@@ -241,15 +260,16 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
     import run_real as R
     from cloak import finder_pass
     from cloak.engine import Cloaker
-    from cloak.memory import give_back
+    from cloak.memory import free as free_memory, give_back
     from cloak.real.hard import finder_team
+    from cloak.real.pointed import Pointed
 
     tell = tell or (lambda *a, **k: None)
     layers = layers_now()
-    names, layer_settings, layer_time = layers[0]
-    finder_steps = layer_settings["steps"] if finder_steps is None else finder_steps
+    best = layers[0]
+    finder_steps = best.how["steps"] if finder_steps is None else finder_steps
     # the layer's time in steps of the first part, and what is left of the progress bar for that first part
-    layer_as_steps = layer_time * STEPS * finder_steps / layer_settings["steps"]
+    layer_as_steps = best.time * STEPS * finder_steps / best.how["steps"]
     main_share = 0.95 * steps / (steps + layer_as_steps) if finder_steps else 0.97
     torch.set_num_threads(threads or max(2, (os.cpu_count() or 4) // 2))
     tell(0.0, "Getting ready", force=True)
@@ -306,13 +326,19 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
         tell(0.02 + main_share, "Finishing", force=True)
         free = untouched_parts(level, zones, rgb.shape) if level == "clean" else None
         # should the best layer fail (too little memory, a broken file), a smaller one still can
-        ways = [(names, {**layer_settings, "steps": finder_steps})] + [(team, how) for team, how, _ in layers[1:]]
-        for team, how in ways:
+        for way in [best._replace(how={**best.how, "steps": finder_steps}), *layers[1:]]:
+            room = free_memory()
+            if room is not None and room < way.memory:
+                print(f"a layer that needs {way.memory:.0f} GB of memory is passed over: {room:.1f} GB are free", file=sys.stderr, flush=True)
+                continue
             second = time.time()
             try:
-                eyes = finder if team == LAYERS[-1][0] else finder_team(team)
-                out = finder_pass.practise(rgb, out, you, eyes, **how, free=free, most=face_ceiling(level, zones, rgb.shape), seed=seed, progress=finishing)
-                layer = f"added, practised on {', '.join(team)}"
+                eyes = finder if way.finders == LAYERS[-1].finders and not way.pointed else finder_team(way.finders)
+                if way.pointed:
+                    R.with_extra(way.pointed)
+                    eyes += [Pointed(R.MODELS[name](), margin=PRACTICE["margin"], seed=seed + i) for i, name in enumerate(way.pointed)]
+                out = finder_pass.practise(rgb, out, you, eyes, **way.how, free=free, most=face_ceiling(level, zones, rgb.shape), seed=seed, progress=finishing)
+                layer = f"added, practised on {', '.join(way.finders + way.pointed)}"
                 break
             except Exception:  # hours of work are in `out`: a failure here must not throw them away
                 import traceback

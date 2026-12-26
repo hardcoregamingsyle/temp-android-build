@@ -83,6 +83,9 @@ jobs:
         with:
           people: true
           crowd: true
+      - name: Fresh photos, that no recipe was tuned on
+        if: matrix.photo > 8
+        run: python3 -I ci/get_fresh.py models/code/U-2-Net/test_data/test_human_images 12
       - run: bash ci/untouched.sh
         env:
           PHOTO: ${{ matrix.photo }}
@@ -95,6 +98,7 @@ jobs:
 
   run:
     needs: models
+    if: inputs.plan != '[]'
     name: ${{ matrix.job.name }}
     strategy:
       fail-fast: false

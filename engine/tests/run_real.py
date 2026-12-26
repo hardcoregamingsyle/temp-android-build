@@ -60,6 +60,8 @@ PHOTOS = [
     "images.jpeg",  # this one and the next are tiny (275 x 183)
     "download.jpeg",
 ]
+# numbers 9 and up: photos no recipe was tuned on, only there for the last check of the tool (ci/get_fresh.py on GitHub)
+PHOTOS += sorted(file.name for file in SAMPLES.glob("fresh_*.jpg"))
 MODELS = {"mobilesam": MobileSam, "efficientvit": EfficientVitSam, "sam2": Sam2Tiny, "efficientsam": EfficientSam}
 REFEREES = list(MODELS)  # where these four agree on the unprotected photo is what counts as "you"
 if SqueezeSam.available():  # the Instagram-style model, only once its weights file is in models/weights

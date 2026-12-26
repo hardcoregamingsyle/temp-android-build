@@ -77,4 +77,5 @@ def main():
         raise SystemExit("too many are missing")
 
 
-main()
+if __name__ == "__main__":
+    main()

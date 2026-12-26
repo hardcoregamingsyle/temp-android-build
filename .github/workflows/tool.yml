@@ -5,10 +5,13 @@ on:
   workflow_dispatch:
     inputs:
       plan:
-        description: 'JSON list: [{"name":"tool_p1","photo":1,"level":"strong","extra":""}]'
+        description: 'JSON list: [{"name":"tool_p1","photo":1,"level":"strong","extra":"","files":"laptop"}] (files: laptop = only the model files the laptop has, all = every one)'
         required: true
       untouched_run:
         description: 'number of an earlier noise run that already judged the untouched photos'
+        default: ''
+      panels:
+        description: 'further AIs to ask at the end: "far", "meta" or "far meta" (see ci/panels.sh)'
         default: ''
       judge:
         description: '0 = only make the pictures'
@@ -67,6 +70,9 @@ jobs:
         with:
           people: true
           crowd: true
+      - name: Fresh photos, that no recipe was tuned on
+        if: matrix.job.photo > 8
+        run: python3 -I ci/get_fresh.py models/code/U-2-Net/test_data/test_human_images 12
       - name: The untouched photo's answers
         if: inputs.untouched_run != ''
         uses: actions/download-artifact@v8
@@ -83,6 +89,7 @@ jobs:
           PHOTO: ${{ matrix.job.photo }}
           LEVEL: ${{ matrix.job.level }}
           EXTRA: ${{ matrix.job.extra || '' }}
+          FILES: ${{ matrix.job.files || 'all' }}
       - name: Judging
         if: inputs.judge != '0'
         run: bash ci/judge.sh
@@ -96,4 +103,51 @@ jobs:
         with:
           name: judged-${{ matrix.job.name }}_tool
           path: results/real/
+          retention-days: 5
+
+  panels:
+    needs: tool
+    if: ${{ !cancelled() && inputs.panels != '' && needs.tool.result != 'skipped' }}
+    name: ${{ matrix.job.name }} / panels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.plan) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - name: The big AIs
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            models/weights/far
+            models/code/RepViT
+          key: far-${{ hashFiles('ci/get_far.py') }}
+          fail-on-cache-miss: true
+      - name: The one file without a published checksum is still the one first seen
+        run: echo "1fd2867cf669e6d89b1c91d0eb883d83ef4bcc590143dd2ca35e2705b21a4f2f  models/weights/far/repvit_sam.pt" | sha256sum -c
+      - name: Fresh photos, that no recipe was tuned on
+        if: matrix.job.photo > 8
+        run: python3 -I ci/get_fresh.py models/code/U-2-Net/test_data/test_human_images 12
+      - name: The size of SAM 2.1 that is only a judge
+        if: contains(inputs.panels, 'meta')
+        run: python3 -I ci/get_meta.py models
+      - uses: actions/download-artifact@v8
+        with:
+          name: judged-${{ matrix.job.name }}_tool
+          path: results/real
+      - name: Ask the panels
+        run: bash ci/panels.sh
+        env:
+          PHOTO: ${{ matrix.job.photo }}
+          PANELS: ${{ inputs.panels }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: panels-${{ matrix.job.name }}
+          path: out/
           retention-days: 5

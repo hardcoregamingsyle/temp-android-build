@@ -31,6 +31,9 @@ jobs:
         with:
           people: true
           crowd: true
+      - name: Fresh photos, that no recipe was tuned on
+        if: inputs.photo > 8
+        run: python3 -I ci/get_fresh.py models/code/U-2-Net/test_data/test_human_images 12
       - name: The toughened AIs
         if: inputs.hard_run != ''
         uses: actions/download-artifact@v8
@@ -83,6 +86,9 @@ jobs:
         with:
           people: true
           crowd: true
+      - name: Fresh photos, that no recipe was tuned on
+        if: inputs.photo > 8
+        run: python3 -I ci/get_fresh.py models/code/U-2-Net/test_data/test_human_images 12
       - name: The practised picture
         uses: actions/download-artifact@v8
         with:
@@ -155,6 +161,9 @@ jobs:
           fail-on-cache-miss: true
       - name: The one file without a published checksum is still the one first seen
         run: echo "1fd2867cf669e6d89b1c91d0eb883d83ef4bcc590143dd2ca35e2705b21a4f2f  models/weights/far/repvit_sam.pt" | sha256sum -c
+      - name: Fresh photos, that no recipe was tuned on
+        if: inputs.photo > 8
+        run: python3 -I ci/get_fresh.py models/code/U-2-Net/test_data/test_human_images 12
       - name: The size of SAM 2.1 that is only a judge
         if: contains(inputs.panels, 'meta')
         run: python3 -I ci/get_meta.py models

@@ -1,4 +1,4 @@
-"""How much memory this program holds, and giving it back. Linux only: elsewhere nothing is known and nothing happens."""
+"""How much memory is still free, how much this program holds, and giving it back (the last two on Linux only: elsewhere nothing happens)."""
 from __future__ import annotations
 
 import ctypes
@@ -12,6 +12,23 @@ def give_back():
     gc.collect()
     if sys.platform == "linux":
         ctypes.CDLL(None).malloc_trim(0)
+
+
+class _Status(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong), *((name, ctypes.c_ulonglong) for name in (
+        "all", "free", "all_with_file", "free_with_file", "all_virtual", "free_virtual", "extended"))]
+
+
+def free():
+    """GB that programs can still take without the computer starting to swap (None where that cannot be read)."""
+    try:
+        if sys.platform == "win32":
+            status = _Status(size=ctypes.sizeof(_Status))
+            return status.free / 2**30 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+        lines = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        return int(lines["MemAvailable"].split()[0]) / 2**20
+    except (OSError, KeyError, ValueError, AttributeError):
+        return None
 
 
 def held():

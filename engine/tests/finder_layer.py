@@ -68,17 +68,16 @@ from finders_exam import met_finders, outline  # noqa: E402
 REAL = TESTS.parent.parent / "results" / "real"
 JUDGE = int(EXTRA.get("judge", 1))
 FULL = EXTRA.get("full", "0") == "1"
-POINTED = [n for n in EXTRA.get("pointed", "").split(",") if n]
 
 
 def settings(extra):
-    """(the finders to practise on, how) for these arguments; recipe_check.py reads this as well"""
+    """(the finders to practise on, how, the cut-out AIs beside them) for these arguments; recipe_check.py reads this as well"""
     how = {k: type(v)(extra.get(k, v)) for k, v in protect_photo.SMALL_LAYER.items()}
     if extra.get("reframe", "0") == "1":
         how.update(reframe=True, busiest=float(extra.get("busiest", 8)), looks=int(extra.get("looks", 2)))
     if extra.get("even", "0") == "1":  # several finders: equal pushes, and more turns for those that still see the person
         how["even"] = True
-    return tuple(extra.get("team", "u2netp").split(",")), how
+    return tuple(extra.get("team", "u2netp").split(",")), how, tuple(n for n in extra.get("pointed", "").split(",") if n)
 
 
 def judge(finder, picture, img, you, label):
@@ -136,7 +135,7 @@ def main():
         most = np.where(protect_photo.untouched_parts("balanced", zones, img.shape) == 0, np.float32(EXTRA["facemost"]), np.float32(255))
     face = None
     if EXTRA.get("faceasks", "0") == "1":
-        if not zones or not POINTED:
+        if not zones or not EXTRA.get("pointed"):
             raise SystemExit("faceasks=1 needs zones= and pointed=")
         face = np.asarray(Image.open(zones).convert("L").resize((img.shape[1], img.shape[0]), Image.NEAREST)) == 1
         print(f"    the face ({100 * face.mean():.0f}% of the picture) is asked for on its own as well", flush=True)
@@ -149,7 +148,7 @@ def main():
         judge(finder, img, img, you, f"untouched photo {PHOTO}")
         if base is not img:
             judge(finder, base, img, you, "the picture started from")
-    names, how = settings(EXTRA)
+    names, how, pointed = settings(EXTRA)
     steps, limit, plain = how["steps"], how["limit"], how["plain"]
     start = time.time()
 
@@ -157,11 +156,11 @@ def main():
         if step % 25 == 0 or step == total:
             print(f"    step {step}/{total}, {time.time() - start:.0f}s", flush=True)
 
-    eyes = finder if names == ("u2netp",) and not POINTED else team(names)
-    if POINTED:
-        R.with_extra(POINTED)
-        eyes += [Pointed(R.MODELS[name](), seed=i, face=face is not None) for i, name in enumerate(POINTED)]
-        print(f"    beside them, asked with clicks and boxes: {', '.join(POINTED)}", flush=True)
+    eyes = finder if names == ("u2netp",) and not pointed else team(names)
+    if pointed:
+        R.with_extra(pointed)
+        eyes += [Pointed(R.MODELS[name](), seed=i, face=face is not None) for i, name in enumerate(pointed)]
+        print(f"    beside them, asked with clicks and boxes: {', '.join(pointed)}", flush=True)
     out = finder_pass.practise(img, base, you, eyes, free=free, most=most, face=face, seed=int(EXTRA.get("seed", 0)), progress=progress, **how)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(OUT)
@@ -170,9 +169,9 @@ def main():
         run = json.loads(notes.read_text())
         shield = {k: EXTRA[k] for k in ("level", "facemost", "faceasks") if k in EXTRA}
         run.update({"psnr": float(10 * np.log10(255.0 ** 2 / np.square(out.astype(np.float64) - img).mean())), "finder practised": True, "finders practised": plain_names([*met_finders(run), *names]),
-                    "finder layer": {**how, **shield, **({"pointed": POINTED} if POINTED else {})}})
-        if POINTED:
-            run["practised"] = list(dict.fromkeys([*([run["practised"]] if isinstance(run["practised"], str) else run["practised"]), *POINTED]))
+                    "finder layer": {**how, **shield, **({"pointed": pointed} if pointed else {})}})
+        if pointed:
+            run["practised"] = list(dict.fromkeys([*([run["practised"]] if isinstance(run["practised"], str) else run["practised"]), *pointed]))
         notes.write_text(json.dumps(run))
     label = f"finder layer (limit {limit:g}, smooth background {plain:g}, {steps} looks)" + (" on top of the base picture" if base is not img else "")
     if free is not None:

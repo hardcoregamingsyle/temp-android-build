@@ -73,8 +73,9 @@ def main():
     noise = 10 * np.log10(255**2 / np.mean((a - b) ** 2)) if a.shape == b.shape else float("nan")
     layer = report.get("finder_layer", "")
     met = layer.split("practised on ", 1)[1].split(", ") if "practised on " in layer else []
-    best = list(protect_photo.layers_now()[0][0])
-    notes = {"photo": photo, "practised": list(protect_photo.TEAM), "finders practised": met, "level": level, "psnr": round(float(noise), 2),
+    best = list(protect_photo.layers_now()[0].finders + protect_photo.layers_now()[0].pointed)
+    cutters = [name for name in met if name in R.MODELS or name in R.EXTRA]  # the cut-out AIs that took part in the layer
+    notes = {"photo": photo, "practised": list(dict.fromkeys([*protect_photo.TEAM, *cutters])), "finders practised": [name for name in met if name not in cutters], "level": level, "psnr": round(float(noise), 2),
              "seconds": round(time.time() - began), "memory GB": round(memory, 1), "progress never goes back": steady, "size": list(full.size), "tool": report}
     (run / "results.json").write_text(json.dumps(notes, indent=1), encoding="utf-8")
     print(json.dumps(notes, indent=1))
