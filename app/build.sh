@@ -63,12 +63,12 @@ fi
 
 echo "0/5 C"
 native() {
-    "$CC" --target="$2" -O3 -ffp-contract=fast -fvisibility=hidden -Wall -Wextra -Werror ${3:-} -shared -fPIC \
+    "$CC" --target="$2" -O3 -ffp-contract=fast -fvisibility=hidden -Wall -Wextra -Werror -shared -fPIC \
         -Wl,-soname,libpainter.so -Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,--no-undefined -s \
         native/painter.c native/bridge.c -ljnigraphics -lm -o "out/lib/$1/libpainter.so"
 }
 native arm64-v8a aarch64-linux-android29
-native armeabi-v7a armv7a-linux-androideabi29 -mfpu=neon-vfpv4
+native armeabi-v7a armv7a-linux-androideabi29
 native x86_64 x86_64-linux-android29
 
 echo "1/5 resources"

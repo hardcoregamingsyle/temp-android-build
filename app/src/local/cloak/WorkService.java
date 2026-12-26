@@ -26,6 +26,7 @@ public final class WorkService extends Service {
     // The photos picked together, on their way or done last. Main thread only.
     private static int all;
     private static int over;
+    private static int failed;
     private static String problem = "";
     private static final List<Uri> made = new ArrayList<Uri>();
     private static Runnable listener;
@@ -48,9 +49,9 @@ public final class WorkService extends Service {
         return over;
     }
 
-    /** What went wrong with one of them, or nothing. */
+    /** What went wrong, or nothing. */
     static String problem() {
-        return problem;
+        return failed == 0 ? problem : Words.notDone(failed) + ". " + problem;
     }
 
     /** The copies made so far of the photos picked last. */
@@ -78,6 +79,7 @@ public final class WorkService extends Service {
         if (!busy()) {
             all = 0;
             over = 0;
+            failed = 0;
             problem = "";
             made.clear();
         }
@@ -155,6 +157,7 @@ public final class WorkService extends Service {
             made.add(copy);
         }
         if (trouble != null) {
+            failed++;
             problem = trouble;
         }
         if (busy()) {
@@ -169,8 +172,8 @@ public final class WorkService extends Service {
             stopForeground(STOP_FOREGROUND_REMOVE);
             Notices.clear(this, Notices.WORKING);
             stopSelf(latest);
-            if (listener == null && !made.isEmpty()) {
-                Notices.ready(this, made.size());
+            if (listener == null) {
+                Notices.ready(this, made.size(), failed, problem);
             }
         }
         changed();

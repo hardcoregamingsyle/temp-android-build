@@ -26,6 +26,9 @@ on:
       exam_more:
         description: 'further settings of the exam'
         default: ''
+      machine:
+        description: 'what the painters practise on: ubuntu-24.04 or ubuntu-24.04-arm'
+        default: 'ubuntu-24.04'
       start_run:
         description: 'number of an earlier run of this workflow whose painters (same names) are taken further'
         default: ''
@@ -62,7 +65,7 @@ jobs:
   practise:
     needs: shelf
     name: ${{ matrix.job.group }} ${{ matrix.job.worker }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.machine }}
     timeout-minutes: 358
     permissions:
       contents: write  # (the shelf)
@@ -72,6 +75,7 @@ jobs:
       matrix:
         job: ${{ fromJSON(inputs.machines) }}
     steps:
+      - run: echo "BEGAN=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -99,9 +103,10 @@ jobs:
           MORE: ${{ matrix.job.more }}
           MINUTES: ${{ inputs.minutes }}
           SHELF: ${{ fromJSON(needs.shelf.outputs.numbers)[matrix.job.group] }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ matrix.job.workers > 1 && github.token || '' }}
           REPO: ${{ github.repository }}
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: ${{ matrix.job.workers > 1 && format('machine-{0}-{1}', matrix.job.group, matrix.job.worker) || format('painter-{0}', matrix.job.group) }}
           path: out/painter.pt

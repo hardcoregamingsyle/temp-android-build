@@ -15,6 +15,9 @@ Many machines can practise side by side (worker=, shelf=): each on its own photo
 minutes they swap what they learned (painter_mix.py). Each hands in what it changed and goes on
 from the sum of everybody's changes, keeping what it learned meanwhile. A swap that fails costs
 nothing: the machine goes on alone and hands it in next time.
+
+An AI is asked the more often the more of the person it still finds; with thrift= above 0 also
+the less often the longer it takes (its odds are divided by its seconds to that power).
 """
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ PEOPLE, FACE = 7, 8  # the map of the people: number of the person (1, 2, 3), pl
 CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
-                pointing=0.6, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=160.0, photos=0, half="auto", say=20)
+                pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=160.0, photos=0, half="auto", say=20)
 
 
 def settings(argv):
@@ -159,10 +162,21 @@ def beginning(how):
 class Swap:
     """Trades what was learned with the other machines, beside the practice."""
 
-    def __init__(self, shelf, worker, out, net, wait):
-        self.shelf, self.worker, self.out, self.wait = shelf, worker, Path(out), wait
-        self.base, self.thread, self.count, self.newest = self._copy(net), None, 0, ""
+    def __init__(self, shelf, worker, out, net, wait, practised=()):
+        self.shelf, self.worker, self.out, self.wait, self.practised = shelf, worker, Path(out), wait, list(practised)
+        self.thread, self.count, self.newest = None, 0, ""
         self.sent, self.given, self.mix = None, False, None
+        try:  # say that this machine is there; when it comes late, it starts from what the others have learned by now
+            here = self.out / f"here_w{worker:02d}.pt"
+            torch.save(worker, here)
+            self.shelf.hand_in(here, tries=2)
+            self._fetch()
+            if self.mix is not None:
+                net.load_state_dict(self.mix)
+                print(f"    starting from {self.newest[:-3]}", flush=True)
+        except Exception as e:
+            print(f"    (no earlier sum: {type(e).__name__}: {str(e)[:160]})", flush=True)
+        self.base, self.mix = self._copy(net), None
 
     @staticmethod
     def _copy(net):
@@ -176,26 +190,30 @@ class Swap:
         self.count += 1
         self.sent = self._copy(net)
         path = self.out / f"change_w{self.worker:02d}_{self.count:04d}.pt"
-        torch.save({"worker": self.worker, "last": last, "weights": {k: v - self.base[k] for k, v in self.sent.items()}}, path)
+        torch.save({"worker": self.worker, "last": last, "practised": self.practised, "weights": {k: v - self.base[k] for k, v in self.sent.items()}}, path)
         self.thread = threading.Thread(target=self._trade, args=(path, last), daemon=True)
         self.thread.start()
 
+    def _fetch(self):
+        there = self.shelf.files()
+        newest = max((n for n in there if n.startswith("mix_")), default="")
+        if newest > self.newest:
+            self.mix = torch.load(self.shelf.take(there[newest], self.out / "mix.pt"), map_location="cpu", weights_only=True)
+            self.newest = newest
+
     def _trade(self, path, last):
         try:
-            self.shelf.put(path)
+            self.shelf.hand_in(path, tries=5 if last else 2)
             self.given = True
             if last:
                 return
             time.sleep(self.wait)  # by then the new sum holds this change as well
-            there = self.shelf.files()
-            newest = max((n for n in there if n.startswith("mix_")), default="")
-            if newest > self.newest:
-                self.mix = torch.load(self.shelf.take(there[newest], self.out / "mix.pt"), map_location="cpu", weights_only=True)
-                self.newest = newest
+            self._fetch()
         except Exception as e:  # the next swap may work; until then this machine goes on alone
             print(f"    (a swap did not work: {type(e).__name__}: {str(e)[:160]})", flush=True)
         finally:
-            path.unlink(missing_ok=True)
+            for left in self.out.glob(f"*_w{self.worker:02d}*.pt"):
+                left.unlink(missing_ok=True)
 
     def settle(self, net):
         """After a trade: go on from the sum of all, plus what was learned here since the change was handed in."""
@@ -256,6 +274,7 @@ def main():
     cutters, finders = ([n for n in how[k].split(",") if n] for k in ("cutters", "finders"))
     R.with_extra(cutters)
     eyes = [Pointed(R.MODELS[n](), seed=int(rng.integers(1 << 30)), face=True) for n in cutters] + (finder_team(finders) if finders else [])
+    practised = cutters + finders
     print(f"worker {how['worker']}: {len(photos.names)} photos, {len(cutters)} cut-out AIs, {len(finders)} finders, painter of {sum(p.numel() for p in net.parameters()) / 1e6:.1f} M numbers", flush=True)
     fast = quicker(eyes, photos, rng) if how["half"] == "auto" else set()
     rest = [p for name, p in net.named_parameters() if name != "wall"]
@@ -265,7 +284,7 @@ def main():
     if how["shelf"]:
         from painter_mix import Shelf
 
-        swap = Swap(Shelf(how["shelf"]), how["worker"], out, net, how["wait"])
+        swap = Swap(Shelf(how["shelf"]), how["worker"], out, net, how["wait"], practised)
     began = swapped = said = time.time()
     end, step, seen, took, log = began + 60 * how["minutes"], 0, {}, {}, []
     while time.time() < end:
@@ -283,7 +302,8 @@ def main():
         pull, votes = torch.zeros_like(now), 0
         for _ in range(how["looks"]):
             group = eyes[: len(cutters)] if len(cutters) and (rng.random() < how["pointing"] or not finders) else eyes[len(cutters) :]
-            odds = np.array([left[e.name] + L.SPARE for e in group])
+            usual = np.mean([np.mean(v) for v in took.values()]) if took else 1.0
+            odds = np.array([(left[e.name] + L.SPARE) / (np.mean(took[e.name][-30:]) if e.name in took else usual) ** how["thrift"] for e in group])
             eye = group[int(rng.choice(len(group), p=odds / odds.sum()))]
             looked = time.time()
             part, still = one_look(now, one, everybody, eye, rng, how["cleaned"], eye.name in fast)
@@ -315,13 +335,15 @@ def main():
             groups = [np.mean([v for e in g for v in seen.get(e.name, [])] or [np.nan]) for g in (eyes[: len(cutters)], eyes[len(cutters) :])]
             print(f"{time.time() - began:6.0f}s step {step}: still found {100 * groups[0]:.0f} (cut-outs) {100 * groups[1]:.0f} (finders) in 100, noise {np.mean(log[-5:]):.1f} dB, {(time.time() - said) / how['say']:.1f} s a step", flush=True)
             seen, said = {}, time.time()
-    painter.save(net, out / "painter.pt", steps=step, minutes=how["minutes"])
+        if step % 60 == 0:  # (should the machine be stopped, not everything is lost)
+            painter.save(net, out / "painter.pt", steps=step, minutes=round((time.time() - began) / 60), practised=practised)
+    painter.save(net, out / "painter.pt", steps=step, minutes=how["minutes"], practised=practised)
     if swap:
         if swap.thread:
-            swap.thread.join(600)
+            swap.thread.join(900)
         swap.settle(net)
         swap.start(net, last=True)
-        swap.thread.join(600)
+        swap.thread.join(900)
     print("what each AI still saw at the end:", ", ".join(f"{k} {100 * v:.0f}" for k, v in sorted(left.items(), key=lambda t: -t[1])), flush=True)
     print("seconds a look:", ", ".join(f"{k} {np.mean(v):.1f}" for k, v in sorted(took.items(), key=lambda t: -np.mean(t[1]))), flush=True)
 

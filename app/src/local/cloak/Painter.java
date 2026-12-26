@@ -32,7 +32,8 @@ final class Painter {
         if (net == 0) {
             net = open(network(context));
             if (net == 0) {
-                throw new PlainException("This app is damaged. Please install it again.");
+                throw new PlainException("Cloak could not start its noise maker. Restart the phone. "
+                        + "If that does not help, install the app again.");
             }
         }
         int said = paint(net, picture, strength);

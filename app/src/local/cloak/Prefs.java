@@ -8,12 +8,15 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /** Everything the app remembers. */
 final class Prefs {
     private static final int HISTORY_SIZE = 20;
-    private static final int SEEN_SIZE = 1000;
     private static final Object LOCK = new Object(); // two threads may finish a photo at once
 
     private final SharedPreferences store;
@@ -60,32 +63,56 @@ final class Prefs {
         store.edit().putLong("since", seconds).commit();
     }
 
-    boolean isSeen(long id) {
-        return (store.getString("seen", ",")).contains("," + id + ",");
+    /** The camera photos that are dealt with: their numbers in the phone's gallery. */
+    Set<Long> seen() {
+        return new LinkedHashSet<Long>(numbers("seen").keySet());
     }
 
-    /** Remembers a camera photo as dealt with; only the newest ones are kept. */
-    void addSeen(long id) {
-        synchronized (LOCK) {
-            String[] old = store.getString("seen", ",").split(",");
-            StringBuilder text = new StringBuilder(",");
-            for (int i = Math.max(0, old.length - SEEN_SIZE); i < old.length; i++) {
-                if (old[i].length() > 0) {
-                    text.append(old[i]).append(',');
-                }
-            }
-            store.edit().putString("seen", text.append(id).append(',').toString()).commit();
+    void setSeen(Set<Long> ids) {
+        StringBuilder text = new StringBuilder();
+        for (long id : ids) {
+            text.append(id).append(',');
+        }
+        store.edit().putString("seen", text.toString()).commit();
+    }
+
+    /** Counts that work on this photo is begun, and returns how often that is now. */
+    int addTry(long id) {
+        Map<Long, Integer> tries = numbers("tries");
+        int now = (tries.containsKey(id) ? tries.get(id) : 0) + 1;
+        tries.put(id, now);
+        setTries(tries);
+        return now;
+    }
+
+    void forgetTries(long id) {
+        Map<Long, Integer> tries = numbers("tries");
+        if (tries.remove(id) != null) {
+            setTries(tries);
         }
     }
 
-    /** How often work on this photo was begun; only the last photo is remembered. */
-    int tries(long id) {
-        return store.getLong("tried", 0) == id ? store.getInt("tries", 0) : 0;
+    private void setTries(Map<Long, Integer> tries) {
+        StringBuilder text = new StringBuilder();
+        for (Map.Entry<Long, Integer> one : tries.entrySet()) {
+            text.append(one.getKey()).append(':').append(one.getValue()).append(',');
+        }
+        store.edit().putString("tries", text.toString()).commit();
     }
 
-    void addTry(long id) {
-        int next = tries(id) + 1;
-        store.edit().putLong("tried", id).putInt("tries", next).commit();
+    /** Reads "12,15," or "12:1,15:3,". */
+    private Map<Long, Integer> numbers(String name) {
+        Map<Long, Integer> found = new LinkedHashMap<Long, Integer>();
+        for (String word : store.getString(name, "").split(",")) {
+            try {
+                int colon = word.indexOf(':');
+                found.put(Long.valueOf(colon < 0 ? word : word.substring(0, colon)),
+                        colon < 0 ? 0 : Integer.parseInt(word.substring(colon + 1)));
+            } catch (NumberFormatException ignored) {
+                // Nothing there.
+            }
+        }
+        return found;
     }
 
     // ---- messages ----

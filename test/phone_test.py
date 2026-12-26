@@ -324,8 +324,34 @@ def choose(names, api):
     wait(r"^(add|done|select)\b", seconds=20).tap()
 
 
+def share_from_files(names):
+    """Share -> Cloak out of the phone's own file app, as a person does it: only these photos are handed over."""
+    sh("am start -W -a android.intent.action.VIEW_DOWNLOADS", check=False)
+    time.sleep(3)
+    view = look("^List view$")
+    if view:
+        view.tap()
+        time.sleep(1)
+    wait("^" + re.escape(names[0]) + "$", seconds=60, scrolling=True).hold()
+    for name in names[1:]:
+        wait("^" + re.escape(name) + "$", seconds=30, scrolling=True).tap()
+    shot("files_chosen")
+    wait("^share$", seconds=20).tap()
+    time.sleep(3)
+    shot("share_screen")
+    end = time.time() + 40
+    while look("^Cloak$") is None and time.time() < end:
+        sh("input swipe 500 1900 500 900 300")  # the app may be further down
+        time.sleep(1.5)
+    wait("^Cloak$", seconds=5).tap()
+    time.sleep(1)
+    once = look("^just once$")
+    if once:
+        once.tap()
+
+
 def share_into_app(number):
-    """Share -> Cloak, as another app does it."""
+    """Share -> Cloak without handing over the right to read the photo."""
     sh(f"am start -W -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/{number} -n {PKG}/.MainActivity")
 
 
@@ -376,16 +402,38 @@ def many_photos(api, folder):
     home()  # people do not wait: the app is left while it works
     new = arrived(before, len(sizes), 180)
     check("five photos at once, with the app left behind: all are there", len(new) == len(sizes), new)
+    time.sleep(2)
+    note = notices()
     print(f"   {seconds_each(new):.1f} s for one 12-megapixel photo on this virtual phone", flush=True)
     for name, size in sizes.items():
         mine = [n for n in new if Image.open(pull(n)).size == size]
         check(f"{name} came back once", len(mine) == 1, mine)
         if mine:
             check_photo(name, mine[0])
-    check("and a message says so", re.search(r"5 photos are protected", sh("dumpsys notification --noredact", check=False)))
+    check("and a message says so", "5 photos are protected" in note, note)
     open_app()
     wait("^Share the 5 protected photos$", seconds=30)
     shot("many_done")
+    sh(f"rm /sdcard/Pictures/Cloak/{new[0]}")  # thrown away in the gallery
+    sh(f"content call --uri content://media/external/file --method scan_file --arg /storage/emulated/0/Pictures/Cloak/{new[0]}", check=False)
+    home()
+    open_app()
+    check("one of them deleted: the app still opens", wait(id="pick", scrolling=True))
+
+
+def shared_from_another_app(api):
+    """Before the app may see any photo by itself: exactly the ones handed over must be readable."""
+    found = sh(f"cmd package query-activities --brief -a android.intent.action.SEND -t image/heic", check=False) + sh(f"cmd package query-activities --brief -a android.intent.action.SEND_MULTIPLE -t image/jpeg", check=False)
+    check("it offers itself for one photo and for several", found.count(PKG + "/.MainActivity") == 2, found.strip()[-160:])
+    make_photo("share_1.jpg", 2200, 1700, 20)
+    make_photo("share_2.jpg", 1700, 2300, 21)
+    for name in ("share_1.jpg", "share_2.jpg"):
+        put_on_phone(name, "Download")
+    before = gallery()
+    share_from_files(["share_1.jpg", "share_2.jpg"])
+    new = arrived(before, 2, 90)
+    sizes = sorted(Image.open(pull(n)).size for n in new)
+    check("two photos shared from the phone's file app are protected", sizes == [(1700, 2300), (2200, 1700)], sizes)
 
 
 def odd_photos(api, folder):
@@ -398,6 +446,20 @@ def odd_photos(api, folder):
     choose(["tiny.png"], api)
     new = arrived(before, 1, 60)
     check("a tiny see-through picture comes back larger", len(new) == 1 and Image.open(pull(new[0])).size == (1024, 819), Image.open(pull(new[0])).size if new else "nothing")
+    try:  # as many phones save their photos today
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+        scene(3000, 2000, 32).save(WORK / "photo.heic", quality=90)
+        put_on_phone("photo.heic", folder)
+        before = gallery()
+        choose(["photo.heic"], api)
+        new = arrived(before, 1, 60)
+        check("a HEIC photo comes back as a JPEG", len(new) == 1 and Image.open(pull(new[0])).size == (3000, 2000), new)
+        if new:
+            check_photo("photo.heic", new[0])
+    except ImportError:
+        print("   (HEIC not tried: this machine cannot write it)")
     make_photo("huge.jpg", 8000, 6000, 31)
     put_on_phone("huge.jpg", folder)
     before = gallery()
@@ -426,6 +488,31 @@ def strength(api, folder):
           {k: f"{100 * a:.0f} alike, {m:.1f} steps" for k, (a, m) in moved.items()})
 
 
+def notices():
+    """The titles and texts of this app's messages at the top of the phone's screen."""
+    lines, mine, found = sh("dumpsys notification --noredact", check=False).splitlines(), False, []
+    for line in lines:
+        if "NotificationRecord(" in line:
+            mine = f"pkg={PKG}" in line
+        elif mine and re.search(r"android\.(title|text)=", line):
+            found.append(re.sub(r"^.*?=\w*\s*\(?|\)$", "", line.strip()))
+    return " | ".join(found)
+
+
+def clear_notices():
+    sh("cmd statusbar expand-notifications", check=False)
+    time.sleep(1.5)
+    end = time.time() + 15
+    while time.time() < end:
+        button = look("^clear( all)?$")
+        if button:
+            button.tap()
+            break
+        sh("input swipe 500 1500 500 900 200")
+    sh("cmd statusbar collapse", check=False)
+    time.sleep(1)
+
+
 def by_itself(api):
     yes = r"^(allow|allow all|while using the app|always allow all)$"
     open_app()
@@ -451,6 +538,8 @@ def by_itself(api):
         check_photo("cam_1.jpg", new[0])
     check("the photo itself is untouched", digest("DCIM/Camera/cam_1.jpg") == first)
     check("the app is closed", close_app())
+    clear_notices()
+    check("(the old message is gone)", "protected" not in notices(), notices())
     before = gallery()
     for i in (2, 3, 4):
         make_photo(f"cam_{i}.jpg", 3000 + 100 * i, 2400, 50 + i)
@@ -462,7 +551,22 @@ def by_itself(api):
     new = [n for n in gallery() if n not in before]
     sizes = sorted(Image.open(pull(n)).size[0] for n in new)
     check("with the app closed, three more are protected too, each once, and nothing else", sizes == [3200, 3300, 3400], sizes)
-    check("a message says so", re.search(r"photos? (is|are) protected", sh("dumpsys notification --noredact", check=False)))
+    note = notices()
+    check("a message says so", re.search(r"[123] photos? (is|are) protected", note), note)
+    # a photo that cannot be read: tried again a few times, then said in words; the ones after it are not held up
+    (WORK / "cam_broken.jpg").write_bytes((WORK / "cam_2.jpg").read_bytes()[:3000])
+    put_on_phone("cam_broken.jpg", "DCIM/Camera")
+    before = gallery()
+    for i in (7, 8, 9):
+        time.sleep(12)
+        make_photo(f"cam_{i}.jpg", 1000 + 100 * i, 1300, 60 + i)
+        put_on_phone(f"cam_{i}.jpg", "DCIM/Camera")
+        arrived(before, i - 6, 60)
+    new = [n for n in gallery() if n not in before]
+    note = notices()
+    sizes = sorted(Image.open(pull(n)).size[0] for n in new)
+    check("a broken photo holds nobody up", sizes == [1700, 1800, 1900], sizes)
+    check("and after three tries it is said", re.search(r"(, 1 not|1 photo could not be protected)", note), note)
 
 
 def digest(path):
@@ -526,11 +630,11 @@ def buttons(api):
 
 def never_crashed(name, file):
     """Reads the phone's log since the last time this was asked."""
-    log = adb("logcat", "-d", "-b", "crash,main", check=False, timeout=120)
+    log = adb("logcat", "-d", "-b", "crash,main,system", check=False, timeout=120)
     (OUT / file).write_text(log[-400000:], encoding="utf-8")
-    crashes = [line for line in log.splitlines() if "FATAL EXCEPTION" in line or f"Process: {PKG}" in line or ("Fatal signal" in line and "cloak" in line)]
-    check(name, not any("cloak" in line for line in crashes), crashes[:2])
-    adb("logcat", "-c", "-b", "crash,main", check=False)
+    crashes = [line for line in log.splitlines() if f"Process: {PKG}" in line or ("Fatal signal" in line and "cloak" in line) or f"ANR in {PKG}" in line]
+    check(name, not crashes, crashes[:2])
+    adb("logcat", "-c", "-b", "crash,main,system", check=False)
 
 
 # ---------------------------------------------------------------- from version 0.2, which had a laptop behind it
@@ -640,6 +744,7 @@ def main():
     part(first_look, api)
     part(one_photo, api, folder)
     part(many_photos, api, folder)
+    part(shared_from_another_app, api)
     part(odd_photos, api, folder)
     part(strength, api, folder)
     part(by_itself, api)

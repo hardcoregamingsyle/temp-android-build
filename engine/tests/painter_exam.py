@@ -1,21 +1,25 @@
 """How well does the painter protect photos it never saw? Many photos, asked like a sticker app asks.
 
     python painter_exam.py <photos folder> <out.json> painter=<file> [photos=12] [skip=0] [more=1.0]
-                           [travels=a,b] [cutters=a,b] [finders=a,b|none] [met=a,b] [threads=4]
+                           [travels=a,b] [cutters=a,b] [finders=a,b|none] [met=a,b] [camera=4000] [threads=4]
 
-The folder holds photos with a map of their people (painter_masks.py). Each photo is protected,
-then photo and protected picture go the same ways ("nothing", "app upload", ...) and the same AIs
-are asked the same questions about both:
+The folder holds photos with a map of their people (painter_masks.py). Each photo is treated as on
+the phone: at a camera's size (camera=, the longer side; these photos have to be enlarged for it)
+the noise is drawn and the copy saved as a JPEG of quality 95. Then photo and protected picture
+go the same ways ("nothing", "app upload", ...) and the same AIs are asked the same questions
+about both:
 
     pointed    clicks on the person, taps and boxes, to every cut-out AI
     by itself  every finder says where the people are, with nobody pointing
 
 An answer counts as a good sticker when it matches the true outline to 0.6 or more. Only
 questions the AI got right on the untouched photo count, so an AI that is bad anyway does not
-make the noise look good. "met": AIs the painter practised on; the others are strangers to it.
+make the noise look good. "met": AIs the painter practised on; "related": never practised on, but
+from the same makers or grown out of the same AI as one that was; "never met": neither.
 """
 from __future__ import annotations
 
+import io
 import json
 import sys
 import time
@@ -34,12 +38,32 @@ import run_real as R  # noqa: E402
 from cloak import painter  # noqa: E402
 from cloak.real.judges import PHONE_FINDERS, judge  # noqa: E402
 from cloak.verify import edit, predict_all  # noqa: E402
+from finders_exam import standing  # noqa: E402
 
 GOOD = 0.6
 TRAVELS = "nothing,app upload,jpeg 50,half size,heavy denoise"
 CUTTERS = "mobilesam,efficientsam,sam2,efficientvit,sam2_base"
 FINDERS = "g_selfie,u2netp,isnet,g_parts,modnet,silueta,u2net_human,birefnet"
 MODES = ("clicks on you", "tap", "box")
+STANDINGS = ("met", "related", "never met")
+
+
+def known(name, practised):
+    """How an AI stands to those the painter practised on. (All cut-out AIs here grew out of Meta's: strangers among them are relatives.)"""
+    return ("met" if name in practised else "related") if name in R.MODELS or name in R.EXTRA else standing(name, practised)
+
+
+def on_the_phone(net, rgb, more, longest):
+    """(the photo, its protected copy, the noise in dB): drawn at a camera's size and saved as the app saves, then looked at in this size again"""
+    h, w = rgb.shape[:2]
+    scale = longest / max(h, w)
+    big = np.asarray(Image.fromarray(rgb).resize((round(w * scale), round(h * scale)), Image.LANCZOS)) if scale > 1 else rgb
+    done, both = painter.paint(net, big, more), []
+    for picture in (big, done):
+        data = io.BytesIO()
+        Image.fromarray(picture).save(data, "JPEG", quality=95, subsampling=2)
+        both.append(np.array(Image.open(data).convert("RGB").resize((w, h), Image.BICUBIC)))
+    return (*both, float(10 * np.log10(255.0**2 / np.square(done.astype(np.float32) - big).mean())))
 
 
 def match(mask, real):
@@ -48,13 +72,14 @@ def match(mask, real):
 
 def main():
     folder, out = Path(sys.argv[1]), Path(sys.argv[2])
-    how = {"painter": "", "photos": "12", "skip": "0", "more": "1.0", "travels": TRAVELS, "cutters": CUTTERS, "finders": FINDERS, "met": f"{P.CUTTERS},{P.FINDERS}", "threads": "4"}
+    how = {"painter": "", "photos": "12", "skip": "0", "more": "1.0", "travels": TRAVELS, "cutters": CUTTERS, "finders": FINDERS, "met": "", "camera": "4000", "threads": "4"}
     given = dict(a.split("=", 1) for a in sys.argv[3:])
     if set(given) - set(how):
         raise SystemExit(__doc__)
     how.update(given)
     torch.set_num_threads(int(how["threads"]))
     net, notes = painter.load(how["painter"])
+    practised = how["met"].split(",") if how["met"] else list(notes.get("practised") or f"{P.CUTTERS},{P.FINDERS}".split(","))
     names = sorted(n for f in folder.glob("kept_*.json") for n in json.loads(f.read_text()))[int(how["skip"]) :][: int(how["photos"])]
     travels, cutters = how["travels"].split(","), how["cutters"].split(",")
     finders = [] if how["finders"] == "none" else how["finders"].split(",")
@@ -68,8 +93,8 @@ def main():
     for number, name in enumerate(names, 1):
         rgb = R.load_photo(folder / f"{name}.jpg")
         who = np.asarray(Image.open(folder / f"{name}.png").convert("L")) & P.PEOPLE
-        done = painter.paint(net, rgb, float(how["more"]))
-        sizes.append(float(10 * np.log10(255.0**2 / np.square(done.astype(np.float64) - rgb).mean())))
+        rgb, done, size = on_the_phone(net, rgb, float(how["more"]), int(how["camera"]))
+        sizes.append(size)
         for travel in travels:
             both = [edit(p, travel, R.BATTERY[travel], who == 1, who > 0, R.TEST_SIZE, R.DEVICE) for p in (rgb, done)]
             real, everybody, valid = both[0][1:]
@@ -91,7 +116,7 @@ def main():
                     eye.close()
         print(f"photo {number} of {len(names)}, {sizes[-1]:.1f} dB, {time.time() - began:.0f}s", flush=True)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"painter": notes, "more": float(how["more"]), "met": how["met"].split(","), "db": sizes, "photos": names, "rows": rows}))
+    out.write_text(json.dumps({"painter": notes, "more": float(how["more"]), "met": practised, "camera": int(how["camera"]), "db": sizes, "photos": names, "rows": rows}))
     table(json.loads(out.read_text()))
 
 
@@ -103,15 +128,15 @@ def left(rows):
 
 
 def table(exam):
-    rows, met = exam["rows"], set(exam["met"])
+    rows, stands = exam["rows"], {n: known(n, set(exam["met"])) for n in {r[2] for r in exam["rows"]}}
     print(f"{len(exam['photos'])} unseen photos, noise {np.mean(exam['db']):.1f} dB. Good stickers left:")
     for title, pointed in (("somebody points at the person", True), ("the AI finds the person by itself", False)):
         those = [r for r in rows if (r[3] in MODES) == pointed]
         if not those:
             continue
-        print(f"  {title}: met {left([r for r in those if r[2] in met])}, strangers {left([r for r in those if r[2] not in met])}")
+        print(f"  {title}: " + ", ".join(f"{s} {left([r for r in those if stands[r[2]] == s])}" for s in STANDINGS))
         for kind in dict.fromkeys(r[2] for r in those):
-            print(f"      {kind}{'' if kind in met else ' (stranger)'}: {left([r for r in those if r[2] == kind])}")
+            print(f"      {kind}{'' if stands[kind] == 'met' else f' ({stands[kind]})'}: {left([r for r in those if r[2] == kind])}")
         for travel in dict.fromkeys(r[1] for r in those):
             print(f"      after {travel}: {left([r for r in those if r[1] == travel])}")
 

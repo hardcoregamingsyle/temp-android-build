@@ -42,10 +42,17 @@ final class Notices {
                 .build();
     }
 
-    static void ready(Context context, int count) {
+    /** How it ended; `problem` says why some could not be done. */
+    static void ready(Context context, int done, int failed, String problem) {
+        if (done + failed == 0) {
+            return;
+        }
+        String title = done == 0 ? Words.notDone(failed)
+                : Words.photos(done) + (done == 1 ? " is" : " are") + " protected"
+                + (failed > 0 ? ", " + failed + " not" : "");
         show(context, READY, start(context, "ready")
-                .setContentTitle(Words.photos(count) + (count == 1 ? " is" : " are") + " protected")
-                .setContentText("In your gallery, in Pictures/Cloak.")
+                .setContentTitle(title)
+                .setContentText(failed > 0 ? problem : "In your gallery, in Pictures/Cloak.")
                 .setAutoCancel(true)
                 .build());
     }

@@ -13,6 +13,10 @@ final class Words {
         return count == 1 ? "1 photo" : count + " photos";
     }
 
+    static String notDone(int count) {
+        return Words.photos(count) + " could not be protected";
+    }
+
     static String progress(int over, int all) {
         return "Photo " + Math.min(over + 1, all) + " of " + all;
     }

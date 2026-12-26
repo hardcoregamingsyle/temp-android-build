@@ -67,8 +67,9 @@ jobs:
         run: |
           BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
           "$BT/aapt2" dump badging app/out/cloak.apk | grep -E "^package|sdkVersion|targetSdk|uses-permission|launchable|native-code"
-          ! "$BT/aapt2" dump badging app/out/cloak.apk | grep -q "permission.INTERNET"
-          "$BT/zipalign" -c -P 16 4 app/out/aligned.apk && echo "the C code lies where 16 KB phones want it"
+          if "$BT/aapt2" dump badging app/out/cloak.apk | grep "permission.INTERNET"; then echo "it may use the internet: wrong"; exit 1; fi
+          "$BT/zipalign" -c -P 16 4 app/out/cloak.apk
+          echo "the C code lies where 16 KB phones want it"
           for f in app/out/lib/*/libpainter.so; do echo "$f"; readelf -lW "$f" | grep LOAD | awk '{print $NF}' | sort -u; done
           ls -l app/out/*.apk app/out/lib/*/*.so
       - uses: actions/upload-artifact@v7
@@ -103,7 +104,7 @@ jobs:
           python-version: "3.11"
       - run: |
           pip install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95
+          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95 pillow-heif==1.9.0
       - name: Which app file is tested
         run: |
           if [ "$SIGNED" = "1" ]; then # the one signed on the laptop is the one people install
@@ -112,6 +113,7 @@ jobs:
           else echo "the file built just now"; fi
           BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
           "$BT/apksigner" verify --verbose --print-certs apk/cloak.apk
+          "$BT/zipalign" -c -P 16 4 apk/cloak.apk
           sha256sum apk/cloak.apk
         env:
           SIGNED: ${{ inputs.signed }}
