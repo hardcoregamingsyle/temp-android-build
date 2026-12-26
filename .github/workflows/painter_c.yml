@@ -51,6 +51,10 @@ jobs:
           python engine/tests/painter_phone.py libpainter.so $(ls made/painter.pt 2>/dev/null)
           python engine/tests/painter_phone.py libpainter.so skin=96
           python engine/tests/painter_phone.py libpainter.so skin=64 kinds=4
+          python engine/tests/painter_phone.py libpainter.so skin=64 mix=32
+          python engine/tests/painter_phone.py libpainter.so skin=128 mix=16 level=17
+          python engine/tests/painter_phone.py libpainter.so level=1
+          python engine/tests/painter_phone.py libpainter.so skin=256 silent=1
         env:
           PYTHONWARNINGS: ignore
       - name: Does it keep to its own memory?
@@ -60,6 +64,7 @@ jobs:
           import torch, painter_export
           from cloak import painter
           torch.manual_seed(5); painter_export.write(painter.Painter(16, (1, 2, 1, 1), 24, skin=40, kinds=3), "small.bin")
+          painter_export.write(painter.Painter(16, (1, 2, 1, 1), 24, skin=40, level=9, mix=16), "mixed.bin")
           E
-          clang -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iapp/native test/painter_try.c app/native/painter.c -lm -lpthread -o try && ./try small.bin
-          clang -g -O1 -fsanitize=thread -Iapp/native test/painter_try.c app/native/painter.c -lm -lpthread -o try && (setarch -R ./try small.bin || ./try small.bin)
+          clang -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iapp/native test/painter_try.c app/native/painter.c -lm -lpthread -o try && ./try small.bin && ./try mixed.bin
+          clang -g -O1 -fsanitize=thread -Iapp/native test/painter_try.c app/native/painter.c -lm -lpthread -o try && (setarch -R ./try small.bin || ./try small.bin) && (setarch -R ./try mixed.bin || ./try mixed.bin)

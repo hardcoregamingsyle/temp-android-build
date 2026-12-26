@@ -33,6 +33,9 @@ typedef struct { int in, out, side; float *w, *b; } conv;           /* w: for ev
 typedef struct { int c; float *around, *around_b, *gain, *say; conv up, down; } block;
 struct painter {
     int width, tile, skin, kinds, depth[LEVELS], size[LEVELS]; /* kinds: so many textures, each with its own wall and over */
+    int level, mix, silent;               /* level: what is the same in so many cells round every cell is taken out of the network's answer (1: in all of them);
+                                             mix: the network says how much of each of so many textures a cell gets; silent: it says nothing, the pattern is all */
+    float *bank;                          /* those textures: skin x skin pixels of mix x 48 numbers */
     conv enter, leave, shrink[LEVELS - 1], grow[LEVELS - 1];
     block *down[LEVELS], *up[LEVELS - 1];
     float *wall, *gain, *over;            /* over: the pattern laid over the answer, kinds x skin x skin pixels of 48 numbers (or none) */
@@ -123,15 +126,15 @@ static float *read_tiles(painter *p, reader *r, int side, int channels) {
 }
 
 painter *painter_open(const uint8_t *data, size_t size) {
-    int32_t head[9];
+    int32_t head[11];
     if (size < sizeof head) return NULL;
     memcpy(head, data, sizeof head);
-    if (memcmp(data, "CLK4", 4) || head[1] < LANE || head[1] > 256 || head[1] % LANE || head[2] < 1 || head[2] > 512 || head[7] < 0 || head[7] > 256 || head[8] < 1 || head[8] > 16) return NULL;
+    if (memcmp(data, "CLK5", 4) || head[9] < 0 || head[9] > 512 || head[10] < 0 || head[10] > 64 || head[10] % LANE || (head[10] && !head[7]) || head[1] < LANE || head[1] > 256 || head[1] % LANE || head[2] < 1 || head[2] > 512 || head[7] < 0 || head[7] > 256 || head[8] < 1 || head[8] > 16) return NULL;
     painter *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     reader r = {data + sizeof head, data + size, 0};
     int wide[LEVELS] = {1, 2, 4, 6};
-    p->width = head[1]; p->tile = head[2]; p->skin = head[7]; p->kinds = head[8];
+    p->width = head[1]; p->tile = head[2]; p->skin = head[7]; p->kinds = head[8]; p->level = head[9]; p->mix = head[10];
     /* every number of the file once, and up to 16 more for each list to start on a round address */
     p->store = NULL;
     if (posix_memalign((void **)&p->store, 64, (size / 2 + 16 * 4096) * sizeof(float))) { p->store = NULL; painter_close(p); return NULL; }
@@ -153,8 +156,20 @@ painter *painter_open(const uint8_t *data, size_t size) {
     for (int i = 0; i < LEVELS - 1 && !r.broken; i++)
         for (int j = 0; j < p->depth[i]; j++) read_block(p, &r, &p->up[i][j], p->size[i]);
     if (!r.broken) p->gain = list(p, &r, p->width);
-    if (!r.broken) read_conv(p, &r, &p->leave, p->width, 48, 3);
+    int says = p->mix ? p->mix : 48;
+    if (!r.broken) read_conv(p, &r, &p->leave, p->width, says, 3);
+    p->silent = !r.broken;
+    for (int i = 0; p->silent && i < says * 9 * p->width; i++) p->silent = p->leave.w[i] == 0;
+    for (int i = 0; p->silent && i < says; i++) p->silent = p->leave.b[i] == 0;
     if (!r.broken && p->skin) p->over = read_tiles(p, &r, p->skin, 48);
+    if (!r.broken && p->mix) {
+        size_t n = (size_t)p->skin * p->skin;
+        p->bank = room_for(p, n * p->mix * 48);
+        if (!p->bank) r.broken = 1;
+        for (int k = 0; p->bank && k < p->mix; k++)
+            for (int c = 0; c < 48; c++)
+                for (size_t i = 0; i < n; i++) p->bank[(i * p->mix + k) * 48 + c] = next(&r);
+    }
     if (r.broken || r.at != r.end) { painter_close(p); return NULL; }
     return p;
 }
@@ -349,7 +364,7 @@ static void even(float *v, const float *gain, int c) {
     for (int i = 0; i < c; i++) v[i] *= gain[i] * k;
 }
 
-typedef struct { const map *in; map *out; const conv *c; const block *b; const painter *p; const layout *l; int step; const float *photo, *room; int h, w; float *noise; } task;
+typedef struct { const map *in; map *out; const conv *c; const block *b; const painter *p; const layout *l; int step; const float *photo, *room; int h, w; float *noise; const map *said; } task;
 
 /* one stretch of a row of a convolution with a small window; step 2 halves the size */
 static void conv_unit(void *what, int unit, float *own) {
@@ -454,14 +469,65 @@ static void even_unit(void *what, int y, float *own) {
     for (int x = 0; x < t->out->w; x++) even(at(t->out, y, x), t->p->gain, t->out->c);
 }
 
-/* the last layer: every pixel here holds the noise of 4 x 4 pixels of the photo, within its allowance */
+/* takes out of every number what it is on average in the cells round it (up to `level` / 2 away; level 1: in all of them) */
+static int unlevel(map *m, int level) {
+    int h = m->h, w = m->w, c = m->c, n = level / 2, least = (h < w ? h : w) - 1;
+    if (level == 1) n = h > w ? h : w;
+    else if (n > least) n = least;
+    size_t row = (size_t)w * c;
+    float *across = malloc(sizeof(float) * row * h); /* the sum over the cells to both sides */
+    double *sum = calloc(row, sizeof(double));       /* and of those over the rows above and below */
+    if (!across || !sum) { free(across); free(sum); return 0; }
+    for (int y = 0; y < h; y++)
+        for (int i = 0; i < c; i++) {
+            const float *v = at(m, y, 0) + i;
+            float *to = across + (size_t)y * row + i;
+            double run = 0;
+            for (int x = 0; x <= n && x < w; x++) run += v[(size_t)x * c];
+            for (int x = 0; x < w; x++) {
+                to[(size_t)x * c] = (float)run;
+                if (x + n + 1 < w) run += v[(size_t)(x + n + 1) * c];
+                if (x - n >= 0) run -= v[(size_t)(x - n) * c];
+            }
+        }
+    for (int y = 0; y <= n && y < h; y++)
+        for (size_t i = 0; i < row; i++) sum[i] += across[(size_t)y * row + i];
+    for (int y = 0; y < h; y++) {
+        int rows = (y + n < h ? y + n : h - 1) - (y > n ? y - n : 0) + 1;
+        float *v = at(m, y, 0);
+        for (int x = 0; x < w; x++) {
+            int cells = rows * ((x + n < w ? x + n : w - 1) - (x > n ? x - n : 0) + 1);
+            for (int i = 0; i < c; i++) v[(size_t)x * c + i] -= (float)(sum[(size_t)x * c + i] / cells);
+        }
+        if (y + n + 1 < h) for (size_t i = 0; i < row; i++) sum[i] += across[(size_t)(y + n + 1) * row + i];
+        if (y - n >= 0) for (size_t i = 0; i < row; i++) sum[i] -= across[(size_t)(y - n) * row + i];
+    }
+    free(across); free(sum);
+    return 1;
+}
+
+/* the last layer: every pixel here holds the noise of 4 x 4 pixels of the photo, within its allowance.
+   What the network says is either there already (said) or worked out here. */
 static void leave_unit(void *what, int unit, float *own) {
     const task *t = what;
     int per = parts(t->in->w), y = unit / per, x0 = unit % per * SPAN, n = t->in->w - x0 < SPAN ? t->in->w - x0 : SPAN, ci = t->c->in;
-    float *out = own + (size_t)SPAN * 9 * ci;
-    for (int x = 0; x < n; x++)
-        for (int ky = 0; ky < 3; ky++) memcpy(own + (size_t)(x * 3 + ky) * 3 * ci, at(t->in, y + ky - 1, x0 + x - 1), sizeof(float) * (size_t)(3 * ci));
-    weigh(own, n, t->c, out);
+    float *out = own + (size_t)SPAN * 9 * ci, mixture[SPAN * 48];
+    if (t->said) memcpy(out, at(t->said, y, x0), sizeof(float) * (size_t)n * t->c->out);
+    else {
+        for (int x = 0; x < n; x++)
+            for (int ky = 0; ky < 3; ky++) memcpy(own + (size_t)(x * 3 + ky) * 3 * ci, at(t->in, y + ky - 1, x0 + x - 1), sizeof(float) * (size_t)(3 * ci));
+        weigh(own, n, t->c, out);
+    }
+    if (t->p->mix) {
+        memset(mixture, 0, sizeof(float) * (size_t)n * 48);
+        for (int x = 0; x < n; x++) {
+            const patch *p = t->l->all + t->l->which[(size_t)y * t->l->across + x0 + x];
+            const float *from = t->p->bank + ((size_t)((y + p->down) % t->p->skin) * t->p->skin + (x0 + x + p->over) % t->p->skin) * t->p->mix * 48;
+            for (int k = 0; k < t->p->mix; k++, from += 48)
+                for (int i = 0; i < 48; i++) mixture[x * 48 + i] += out[x * t->p->mix + k] * from[i];
+        }
+        out = mixture;
+    }
     if (t->p->skin)
         for (int x = 0; x < n; x++) {
             const float *from = t->p->over + place(t->l, y, x0 + x, t->p->skin) * 48;
@@ -482,9 +548,11 @@ static void leave_unit(void *what, int unit, float *own) {
 static int draw(team *t, const painter *p, const float *photo, const float *room, int h, int w, uint64_t seed, float *noise) {
     int H = (h + UNIT - 1) / UNIT * UNIT / 4, W = (w + UNIT - 1) / UNIT * UNIT / 4, fine = 0;
     layout plan = {0};
-    map in = new_map(H, W, 64), x = new_map(H, W, p->width), kept[LEVELS] = {{0}};
+    map in = new_map(H, W, 64), x = new_map(H, W, p->width), kept[LEVELS] = {{0}}, said = {0};
+    task j;
     if (!in.v || !x.v || !lay(t, &plan, H, W, p->kinds, seed)) goto out;
-    task j = {.out = &in, .photo = photo, .room = room, .h = h, .w = w};
+    if (p->silent) goto pattern;
+    j = (task){.out = &in, .photo = photo, .room = room, .h = h, .w = w};
     each(t, fold_unit, &j, H);
     j = (task){.in = &in, .out = &x, .c = &p->enter, .step = 1};
     each(t, conv_unit, &j, H * parts(W));
@@ -514,11 +582,19 @@ static int draw(team *t, const painter *p, const float *photo, const float *room
     }
     j = (task){.out = &x, .p = p};
     each(t, even_unit, &j, x.h);
-    j = (task){.in = &x, .c = &p->leave, .p = p, .l = &plan, .room = room, .noise = noise, .h = h, .w = w};
+    if (p->level) {
+        said = new_map(H, W, p->leave.out);
+        if (!said.v) goto out;
+        j = (task){.in = &x, .out = &said, .c = &p->leave, .step = 1};
+        each(t, conv_unit, &j, H * parts(W));
+        if (!unlevel(&said, p->level)) goto out;
+    }
+pattern:
+    j = (task){.in = &x, .c = &p->leave, .p = p, .l = &plan, .room = room, .noise = noise, .h = h, .w = w, .said = said.v ? &said : NULL};
     each(t, leave_unit, &j, H * parts(W));
     fine = 1;
 out:
-    free(in.v); free(x.v);
+    free(in.v); free(x.v); free(said.v);
     for (int i = 0; i < LEVELS; i++) free(kept[i].v);
     drop_layout(&plan);
     return fine;
@@ -690,9 +766,9 @@ int painter_paint(const painter *p, uint8_t *rgba, int width, int height, size_t
     hand who[MOST_THREADS];
     pthread_t id[MOST_THREADS];
     pthread_mutex_init(&t.lock, NULL); pthread_cond_init(&t.go, NULL); pthread_cond_init(&t.over, NULL);
-    size_t own = (size_t)SPAN * p->size[LEVELS - 1] * 4, most = (size_t)SPAN * 9 * 64 + SPAN * 48, line = (size_t)d.w * 4;
+    size_t own = (size_t)SPAN * p->size[LEVELS - 1] * 4, most = (size_t)SPAN * 9 * 64 + SPAN * 64, line = (size_t)d.w * 4;
     if (own < most) own = most;
-    if (own < (size_t)SPAN * 9 * p->width + SPAN * 48) own = (size_t)SPAN * 9 * p->width + SPAN * 48;
+    if (own < (size_t)SPAN * 9 * p->width + SPAN * 64) own = (size_t)SPAN * 9 * p->width + SPAN * 64;
     if (own < line) own = line;
     for (int i = 0; i < hands; i++) if (posix_memalign((void **)&t.own[i], 64, own * sizeof(float))) { t.own[i] = NULL; hands = i; }
     if (hands < 1) goto out;

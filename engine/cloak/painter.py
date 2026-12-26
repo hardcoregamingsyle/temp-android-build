@@ -70,16 +70,35 @@ def laid(tiles, plan, size):
     return tiles.transpose(0, 1).reshape(tiles.shape[1], -1)[:, torch.from_numpy(at.ravel())].reshape(1, -1, *size)
 
 
+def mixed(bank, plan, much):
+    """Every cell of 4 x 4 pixels gets its own mixture of the textures in the bank (mix x 48 x t x t): much says how much of each
+    (1 x mix x h x w). Returns 1 x 48 x h x w. (Cells at the same place of the tile are done together, as one matrix product.)"""
+    (mix, deep, t, _), (h, w) = bank.shape, much.shape[-2:]
+    y, x = np.arange(h)[:, None], np.arange(w)[None]
+    down, over = (0, 0) if plan is None else (plan.down[plan.which], plan.over[plan.which])
+    at = (((y + down) % t) * t + (x + over) % t).ravel()
+    order, count = np.argsort(at, kind="stable"), np.bincount(at, minlength=t * t)
+    most, first = int(count.max()), np.cumsum(count) - count
+    slot = at[order] * most + np.arange(h * w) - first[at[order]]  # the cells of every place side by side, filled up to the same number
+    asked = much.new_zeros(t * t * most, mix).index_copy(0, torch.from_numpy(slot), much[0].flatten(1).t()[torch.from_numpy(order)])
+    found = torch.bmm(asked.view(t * t, most, mix), bank.flatten(2).permute(2, 0, 1)).view(-1, deep)
+    back = np.empty_like(slot)
+    back[order] = slot
+    return found[torch.from_numpy(back)].t().reshape(1, deep, h, w)
+
+
 class Painter(nn.Module):
     """photo (1 x 3 x h x w, 0..1; h and w multiples of UNIT) and its allowance -> the noise, within +-1 of it."""
 
-    def __init__(self, width=48, depths=(2, 3, 4, 5), tile=64, skin=0, kinds=1, level=0):
+    def __init__(self, width=48, depths=(2, 3, 4, 5), tile=64, skin=0, kinds=1, level=0, mix=0):
         super().__init__()
         self.kinds = kinds  # so many textures; each has its own `wall` and `skin`
-        self.level = level  # 1: the network's own answer may not be the same in every cell of 4 x 4 pixels (stripes: the first thing it falls for)
+        # 1: the network's own answer may not be the same in every cell of 4 x 4 pixels (stripes: the first thing it falls for);
+        # more: nor in all cells of a square of so many cells
+        self.level = level
         self.only_skin = False  # (while only the skin is taught, the network is silent and is not asked)
         sizes = [width, 2 * width, 4 * width, 6 * width]  # at a quarter, an eighth, a 16th and a 32nd of the photo
-        self.plan = dict(width=width, depths=tuple(depths), tile=tile, **({"skin": skin} if skin else {}), **({"kinds": kinds} if kinds > 1 else {}), **({"level": level} if level else {}))
+        self.plan = dict(width=width, depths=tuple(depths), tile=tile, **({"skin": skin} if skin else {}), **({"kinds": kinds} if kinds > 1 else {}), **({"level": level} if level else {}), **({"mix": mix} if mix else {}))
         self.enter = nn.Conv2d(4 * 16, width, 3, padding=1)
         self.down = nn.ModuleList(nn.Sequential(*(Block(c) for _ in range(n))) for c, n in zip(sizes, depths))
         self.shrink = nn.ModuleList(nn.Conv2d(a, b, 2, stride=2) for a, b in zip(sizes, sizes[1:]))
@@ -87,11 +106,13 @@ class Painter(nn.Module):
         self.up = nn.ModuleList(nn.Sequential(*(Block(c) for _ in range(n))) for c, n in zip(sizes, depths[:-1]))
         self.wall = nn.Parameter(torch.randn(kinds, width, tile, tile) * 0.02)  # a pattern of its own, repeated over the whole photo: what helps on every photo
         self.even = Even(width)
-        self.leave = nn.Conv2d(width, 3 * 16, 3, padding=1)
-        nn.init.normal_(self.leave.weight, std=0.01)
+        self.leave = nn.Conv2d(width, mix or 3 * 16, 3, padding=1)
+        nn.init.normal_(self.leave.weight, std=0.001 if mix else 0.01)
         nn.init.zeros_(self.leave.bias)
         # and a pattern laid over the answer itself, repeated every `skin` pixels: the quickest thing to learn
         self.skin = nn.Parameter(torch.randn(kinds, 3 * 16, skin // 4, skin // 4) * 0.1) if skin else None
+        # with a bank of so many textures the network does not draw pixels, it says how much of each texture every cell gets
+        self.bank = nn.Parameter(torch.randn(mix, 3 * 16, skin // 4, skin // 4)) if mix else None
 
     def forward(self, photo, room, plan=None):
         if self.only_skin:
@@ -107,8 +128,13 @@ class Painter(nn.Module):
                 x = x + laid(self.wall, plan, x.shape[-2:])
             x = self.up[i](x)
         x = self.leave(self.even(x))
-        if self.level:
+        if self.level == 1:
             x = x - x.mean((2, 3), keepdim=True)
+        elif self.level:
+            n = min(self.level // 2, min(x.shape[-2:]) - 1)
+            x = x - F.avg_pool2d(x, 2 * n + 1, 1, n, count_include_pad=False)
+        if self.bank is not None:
+            x = mixed(self.bank, plan, x)
         return F.pixel_shuffle(x if self.skin is None else x + laid(self.skin, plan, x.shape[-2:]), 4)
 
 

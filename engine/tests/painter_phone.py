@@ -1,6 +1,6 @@
 """Does the phone's C code (app/native/painter.c) draw the same picture as the Python it was written after?
 
-    python painter_phone.py <the C code as a library> [painter.pt] [photo ...] [threads=4] [skin=0] [kinds=1]
+    python painter_phone.py <the C code as a library> [painter.pt] [photo ...] [threads=4] [skin=0] [kinds=1] [level=0] [mix=0] [silent=0]
 
 Without a painter one with random numbers is used (a hard case: its noise is loud everywhere).
 The photos are the public samples and made-up pictures of awkward sizes. Also tried: strengths,
@@ -71,9 +71,11 @@ def main():
         net, photos = painter.load(words[1])[0], words[2:]
     else:
         torch.manual_seed(5)
-        net, photos = painter.Painter(skin=int(given.get("skin", 0)), kinds=int(given.get("kinds", 1))), words[1:]
+        net, photos = painter.Painter(**{k: int(given.get(k, d)) for k, d in (("skin", 0), ("kinds", 1), ("level", 0), ("mix", 0))}), words[1:]
         with torch.no_grad():
-            net.leave.weight.normal_(0, 0.05)
+            net.leave.weight.normal_(0, 0.02 if net.bank is not None else 0.05)
+            if "silent" in given:
+                net.leave.weight.zero_()
             net.wall.normal_(0, 1)
             if net.skin is not None:
                 net.skin.normal_(0, 1)
@@ -106,7 +108,8 @@ def main():
     assert phone.paint(made_up(4, 4000, 1))[2] == 1, "a thread should be refused"
     assert phone.paint(rgb, more=0.0)[2] == 1 and phone.paint(rgb, more=float("nan"))[2] == 1, "a senseless strength should be refused"
     good = phone.bytes
-    for name, bad in (("cut short", good[:-2]), ("too long", good + b"\0\0"), ("another kind", b"XLK3" + good[4:]), ("no numbers", good[:5000] + b"\xff\xff" * 50 + good[5100:]), ("empty", b""), ("a wild size", good[:4] + b"\x30\x00\x00\x01" + good[8:]), ("a wild depth", good[:12] + b"\xff\xff\xff\x7f" + good[16:]), ("a wild number of textures", good[:32] + b"\xff\xff\xff\x7f" + good[36:]), ("no texture", good[:32] + b"\0\0\0\0" + good[36:])):
+    for name, bad in (("cut short", good[:-2]), ("too long", good + b"\0\0"), ("another kind", b"XLK3" + good[4:]), ("no numbers", good[:5000] + b"\xff\xff" * 50 + good[5100:]), ("empty", b""), ("a wild size", good[:4] + b"\x30\x00\x00\x01" + good[8:]), ("a wild depth", good[:12] + b"\xff\xff\xff\x7f" + good[16:]), ("a wild number of textures", good[:32] + b"\xff\xff\xff\x7f" + good[36:]), ("no texture", good[:32] + b"\0\0\0\0" + good[36:]),
+                      ("a wild level", good[:36] + b"\xff\xff\xff\x7f" + good[40:]), ("a wild mixture", good[:40] + b"\x00\x10\x00\x00" + good[44:]), ("another mixture", good[:40] + bytes([good[40] ^ 16]) + good[41:])):
         assert not phone.c.painter_open(bad, len(bad)), f"a damaged file was taken ({name})"
     phone.c.painter_close(phone.net)
     print(f"ALL FINE: the phone's code draws the same picture (at most {100 * worst:.2f} in 100 numbers one step off)")

@@ -23,14 +23,14 @@ def order(net):
     names += [f"down.{i}.{j}.{part}" for i, n in enumerate(deep) for j in range(n) for part in BLOCK]
     names += [f"{kind}.{i}.{part}" for kind in ("shrink", "grow") for i in range(len(deep) - 1) for part in ("weight", "bias")]
     names += [f"up.{i}.{j}.{part}" for i, n in enumerate(deep[:-1]) for j in range(n) for part in BLOCK]
-    return names + ["even.gain", "leave.weight", "leave.bias"] + ([] if net.skin is None else ["skin"])
+    return names + ["even.gain", "leave.weight", "leave.bias"] + ([] if net.skin is None else ["skin"]) + ([] if net.bank is None else ["bank"])
 
 
 def write(net, path):
     state, names = net.state_dict(), order(net)
     if sorted(names) != sorted(state):
         raise SystemExit(f"the painter and the phone's list differ: {sorted(set(names) ^ set(state))[:4]}")
-    head = b"CLK4" + np.array([net.plan["width"], net.plan["tile"], *net.plan["depths"], net.plan.get("skin", 0) // 4, net.kinds], "<i4").tobytes()
+    head = b"CLK5" + np.array([net.plan["width"], net.plan["tile"], *net.plan["depths"], net.plan.get("skin", 0) // 4, net.kinds, net.level, net.plan.get("mix", 0)], "<i4").tobytes()
     body = b"".join(state[n].detach().numpy().astype("<f2").tobytes() for n in names)
     Path(path).write_bytes(head + body)
     return len(head) + len(body)
@@ -38,11 +38,11 @@ def write(net, path):
 
 def read(data):
     """The painter back from the bytes of such a file (the phone test takes them out of the app)."""
-    head = np.frombuffer(data[4:36], "<i4")
-    if data[:4] != b"CLK4":
+    head = np.frombuffer(data[4:44], "<i4")
+    if data[:4] != b"CLK5":
         raise ValueError("this is no painter file")
-    net = painter.Painter(int(head[0]), tuple(int(n) for n in head[2:6]), int(head[1]), 4 * int(head[6]), int(head[7]))
-    state, at = net.state_dict(), 36
+    net = painter.Painter(int(head[0]), tuple(int(n) for n in head[2:6]), int(head[1]), 4 * int(head[6]), int(head[7]), int(head[8]), int(head[9]))
+    state, at = net.state_dict(), 44
     for name in order(net):
         n = state[name].numel()
         state[name] = torch.from_numpy(np.frombuffer(data, "<f2", n, at).astype(np.float32)).reshape(state[name].shape)

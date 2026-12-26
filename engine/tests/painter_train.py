@@ -30,7 +30,8 @@ person (an empty answer is no good, the app would take the whole photo); a finde
 tell= weighs "the textures must be told apart". scraps=1: the same aim without patches: a tap returns a small scrap round it, and a
 finder something that is nobody.
 only_skin=1: only the repeated pattern is taught, the network stays silent; a later run can go on from there with the network.
-level=1: the network's answer may not be the same in every 4 x 4 cell. (lr is the network's pace, wall_lr and skin_lr are times that:
+level=1: the network's answer may not be the same in every 4 x 4 cell; level=17: nor in all of 17 x 17 cells.
+mix=: a bank of so many textures as large as the skin; the network says how much of each every cell gets, instead of drawing pixels. (lr is the network's pace, wall_lr and skin_lr are times that:
 with lr=1e-3 the network ran into stripes of 4 pixels within a minute and swung to and fro there for good, 26 Dec.)
 readers=, reading=: AIs that only read a picture (cloak/real/readers.py), and the share of the looks they get.
 check=: every so many seconds the same questions about the same few photos, which are kept out of the practice:
@@ -71,7 +72,7 @@ CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
                 pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20,
-                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0, kinds=1, fakes=0.5, tell=1.0, scraps=0, lines=4.0, readers="", reading=0.15, level=0)
+                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0, kinds=1, fakes=0.5, tell=1.0, scraps=0, lines=4.0, readers="", reading=0.15, level=0, mix=0, bank_lr=10.0)
 MARGIN = 32  # pixels round a piece that are edited with it and then cut off
 
 
@@ -332,7 +333,7 @@ def beginning(how):
         print(f"going on from {how['start']}: {notes}", flush=True)
     else:
         torch.manual_seed(1234)
-        net = painter.Painter(how["width"], tuple(int(d) for d in how["depths"].split("-")), skin=how["skin"], kinds=how["kinds"], level=how["level"])
+        net = painter.Painter(how["width"], tuple(int(d) for d in how["depths"].split("-")), skin=how["skin"], kinds=how["kinds"], level=how["level"], mix=how["mix"])
         if how["only_skin"]:
             torch.nn.init.zeros_(net.leave.weight)  # the network adds nothing yet
     net.only_skin = bool(how["only_skin"])
@@ -505,8 +506,9 @@ def main():
     print(f"worker {how['worker']}: {len(photos.names)} photos, {len(cutters)} cut-out AIs, {len(finders)} finders, {len(readers)} readers, painter of {sum(p.numel() for p in net.parameters()) / 1e6:.1f} M numbers", flush=True)
     fast = quicker(eyes + readers, photos, rng) if how["half"] == "auto" else set()
     half = how["half"] == "auto" and bool(fast) and quicker_painter(net, photos)
-    rest = [p for name, p in net.named_parameters() if name not in ("wall", "skin")]
+    rest = [p for name, p in net.named_parameters() if name not in ("wall", "skin", "bank")]
     groups = [] if how["only_skin"] else [{"params": rest, "pace": 1.0}, {"params": [net.wall], "pace": how["wall_lr"]}]
+    groups += [] if net.bank is None or how["only_skin"] else [{"params": [net.bank], "pace": how["bank_lr"], "weight_decay": 0.0}]
     groups += [] if net.skin is None else [{"params": [net.skin], "pace": how["skin_lr"], "weight_decay": 0.0}]
     opt = torch.optim.AdamW(groups, lr=how["lr"], betas=(0.9, 0.99), weight_decay=0.01)
     left = {e.name: 1.0 for e in eyes + readers}  # the share of the person each AI saw in its latest looks
