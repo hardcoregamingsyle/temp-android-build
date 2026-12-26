@@ -74,8 +74,9 @@ class Spot:
                 Spot.ready[n] = Pieces(eye) if can(eye.sam) else eye
         for n in self.finders:
             if n not in Spot.ready:
-                (eye,) = finder_team([n])
-                Spot.ready[n], Spot.ready[n + " inside"] = eye, Inside(eye)
+                (Spot.ready[n],) = finder_team([n])
+            if n + " inside" not in Spot.ready:  # (it may have been a guide only so far)
+                Spot.ready[n + " inside"] = Inside(Spot.ready[n])
         for n in self.cutters:
             sam = Spot.ready[n].sam
             sam.feature_weight, sam.asked, sam.centred, sam.common = self.how["drown"], self.how["asked"], self.how["centred"], None
