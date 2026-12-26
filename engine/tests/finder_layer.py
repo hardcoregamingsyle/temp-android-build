@@ -32,6 +32,7 @@ reframe=1            the tougher practice: also crops, mirrors, turns, borders a
 team=u2netp,u2net,isnet   practise on several finders at once (cloak/real/more_finders.py); the judging
                      here stays with u2netp, finders_exam.py asks all the others
 pointed=mobilesam,sam2   cut-out AIs that take part as well, asked with clicks and boxes (cloak/real/pointed.py)
+cleaned=0.2          this share of the looks goes through a real noise remover first (cloak/scrubbed.py)
 faceasks=1           with pointed= and zones=: they are also asked for the face alone (a tap on it, a box round it)
 
 If a results.json lies next to the picture (a run folder), what this layer was is written into it.
@@ -77,6 +78,8 @@ def settings(extra):
         how.update(reframe=True, busiest=float(extra.get("busiest", 8)), looks=int(extra.get("looks", 2)))
     if extra.get("even", "0") == "1":  # several finders: equal pushes, and more turns for those that still see the person
         how["even"] = True
+    if float(extra.get("cleaned", 0)):
+        how["cleaned"] = float(extra["cleaned"])
     return tuple(extra.get("team", "u2netp").split(",")), how, tuple(n for n in extra.get("pointed", "").split(",") if n)
 
 

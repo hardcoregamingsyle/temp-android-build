@@ -157,6 +157,12 @@ class RealSam(Segmenter):
 
     prompted = True
     input_size = 1024
+    file, needs = None, ()  # its weights file, and the folders of its code in models/code
+
+    @classmethod
+    def available(cls):
+        """Is everything it needs on this machine?"""
+        return cls.file is not None and cls.file.is_file() and all((CODE / folder).is_dir() for folder in cls.needs)
 
     def __init__(self, finder=None):
         super().__init__()

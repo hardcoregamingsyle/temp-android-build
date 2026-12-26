@@ -46,7 +46,7 @@ STD = (0.229, 0.224, 0.225)
 class Sam2Tiny(RealSam):
     name = "sam2"
     config = "configs/sam2.1/sam2.1_hiera_t.yaml"
-    file = WEIGHTS / "sam2" / "sam2.1_hiera_tiny.pt"
+    file, needs = WEIGHTS / "sam2" / "sam2.1_hiera_tiny.pt", ("sam2",)
     input_size = 1024
     stretched = True
     lean = False  # True: practise with little memory, for one more reading's time (see _again_later)

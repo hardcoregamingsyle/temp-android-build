@@ -38,6 +38,7 @@ from PIL import Image
 
 from . import transforms as T
 from .perturbation import busy_map
+from .scrubbed import scrubbed
 
 PLAIN_LOOKS = 0.3  # share of the practice looks at the picture as it is; the rest go through the app-upload edit
 # other sizes a finder may be fed, by its own size: (from, up to but not including, unit)
@@ -48,6 +49,7 @@ SURE = 2.0  # the finder's raw score on the person is pushed below minus this (a
 # with reframe=True: the shares of looks as it is / only uploaded / moved (6 in 10 of those uploaded as well),
 # and of looks shrunk for the finder another way than its own
 MOVED_LOOKS = dict(plain=0.15, upload=0.30, upload_moved=0.6, other_shrink=0.6)
+CLEANER = 8.0, 18.0  # with cleaned=: how strong the noise remover may be (10 is usual, 15 strong)
 
 
 def _working_size(shape, canvas):
@@ -105,7 +107,8 @@ def _another_shrink(rng, own=320):
 def _crop(look, mask, rng):
     """A random crop (three in ten: a tight one round the person) that keeps at least a third of the person."""
     h, w = look.shape[-2:]
-    whole = float(mask.sum())
+    you = mask.clamp(max=1)  # (the face, marked 2, counts like the rest)
+    whole = float(you.sum())
     ys, xs = torch.nonzero(mask[0, 0] > 0, as_tuple=True)
     for _ in range(4):
         if rng.random() < 0.3:
@@ -117,7 +120,7 @@ def _crop(look, mask, rng):
             ch, cw = round(h * (0.55 + 0.45 * rng.random())), round(w * (0.55 + 0.45 * rng.random()))
             top, left = int(rng.integers(0, h - ch + 1)), int(rng.integers(0, w - cw + 1))
             bottom, right = top + ch, left + cw
-        if float(mask[..., top:bottom, left:right].sum()) >= 0.35 * whole:
+        if float(you[..., top:bottom, left:right].sum()) >= 0.35 * whole:
             return look[..., top:bottom, left:right], mask[..., top:bottom, left:right]
     return look, mask
 
@@ -159,7 +162,7 @@ def _tap_on(mask, rng):
 
 
 def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, free=None, seed=0, progress=None, canvas=1024, lr=0.1,
-             reframe=False, busiest=None, looks=1, even=False, most=None, face=None):
+             reframe=False, busiest=None, looks=1, even=False, most=None, face=None, cleaned=0.0):
     """`picture` with the finder layer added (uint8, same size).
 
     original  the untouched photo (uint8, H x W x 3): what hides noise is judged on it
@@ -176,6 +179,7 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
     most      optional H x W array: no pixel changes by more than this many steps of 255
     face      optional outline of the face (bool, H x W): cut-out AIs made with face=True (pointed.py) are then
               also asked for the face alone
+    cleaned   the share of looks that go through a real noise remover last (scrubbed.py)
     progress  called as progress(step, steps) after every step
     """
     if original.shape != picture.shape or original.shape[:2] != you.shape:
@@ -227,6 +231,8 @@ def practise(original, picture, you, finder, steps=150, limit=2.0, plain=1.0, fr
                 uploaded = roll >= MOVED_LOOKS["plain"]
             if uploaded:
                 look = T.upload(look, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
+            if cleaned and rng.random() < cleaned:
+                look = scrubbed(look, CLEANER[0] + (CLEANER[1] - CLEANER[0]) * rng.random())
             own = getattr(eye, "own_ways", False)  # a face finder (cloak/real/face_finders.py) or a cut-out AI (pointed.py): shrinks and counts by itself
             on_face = None
             if face is not None:

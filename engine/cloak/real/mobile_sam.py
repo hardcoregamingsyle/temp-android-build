@@ -27,6 +27,7 @@ def _attention(self, x):
 
 class MobileSam(RealSam):
     name = "mobilesam"
+    file, needs = CODE / "MobileSAM" / "weights" / "mobile_sam.pt", ("MobileSAM",)
     input_size = 1024
 
     def __init__(self, finder=None):
@@ -35,7 +36,7 @@ class MobileSam(RealSam):
         from mobile_sam import build_sam_vit_t
 
         self.net = build_sam_vit_t(checkpoint=None)  # its own loader is not data-only
-        self.net.load_state_dict(load_state(CODE / "MobileSAM" / "weights" / "mobile_sam.pt"), strict=True)
+        self.net.load_state_dict(load_state(MobileSam.file), strict=True)
         # Must come after loading: eval() is when TinyViT copies its attention biases.
         self.freeze()
         for module in self.net.image_encoder.modules():

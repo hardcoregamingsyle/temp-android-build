@@ -81,6 +81,7 @@ def _zoo():
 
 class EfficientVitSam(RealSam):
     name = "efficientvit"
+    file, needs = WEIGHTS / "efficientvit_sam" / "efficientvit_sam_l0.pt", ("efficientvit", "MobileSAM")
     input_size = 512
 
     def __init__(self, finder=None):
@@ -88,7 +89,7 @@ class EfficientVitSam(RealSam):
         sam, norm = _zoo()
         self.net = sam.efficientvit_sam_l0(image_size=self.input_size)
         norm.set_norm_eps(self.net, 1e-6)
-        state = load_state(WEIGHTS / "efficientvit_sam" / "efficientvit_sam_l0.pt")
+        state = load_state(self.file)
         self.net.load_state_dict(state, strict=True)
         self.freeze()
 

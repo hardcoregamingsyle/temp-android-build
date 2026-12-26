@@ -28,6 +28,7 @@ def _attention(self, x):
 
 class EfficientSam(RealSam):
     name = "efficientsam"
+    file, needs = WEIGHTS / "efficient_sam" / "efficient_sam_vitt.pt", ("EfficientSAM",)
     stretched = True
 
     def __init__(self, finder=None):
@@ -37,7 +38,7 @@ class EfficientSam(RealSam):
 
         # the "vitt" settings, built with no checkpoint so nothing is unpickled
         self.net = build_efficient_sam(encoder_patch_embed_dim=192, encoder_num_heads=3)
-        state = load_state(WEIGHTS / "efficient_sam" / "efficient_sam_vitt.pt")
+        state = load_state(self.file)
         self.net.load_state_dict(state["model"], strict=True)
         for block in self.net.image_encoder.blocks:
             block.attn.quiet = False

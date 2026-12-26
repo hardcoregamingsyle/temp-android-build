@@ -134,14 +134,14 @@ def fetch_once(target, address, want):
     kind, right = want.split(":")
     part = target.with_name(target.name + ".part")
     target.parent.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.new(kind)
     try:
         with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": AGENT}), timeout=60) as reply, open(part, "wb") as out:
             while chunk := reply.read(1 << 20):
                 out.write(chunk)
-                digest.update(chunk)
-        if digest.hexdigest() != right:
-            raise OSError(f"the checksum is {digest.hexdigest()}, not {right}")
+        with open(part, "rb") as file:  # what really lies on the disk (should this program have been started twice)
+            got = hashlib.file_digest(file, kind).hexdigest()
+        if got != right:
+            raise OSError(f"the checksum is {got}, not {right}")
         part.replace(target)
     finally:
         part.unlink(missing_ok=True)

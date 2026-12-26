@@ -132,7 +132,8 @@ def layers_now():
     from cloak.real.hard import FINDERS
 
     def here(name):
-        return name in R.MODELS or (name in R.EXTRA and R.EXTRA[name].available())
+        kind = R.MODELS.get(name) or R.EXTRA.get(name)
+        return kind is not None and kind.available()
 
     return [layer for layer in LAYERS if all(FINDERS[name].ready() for name in layer.finders) and all(map(here, layer.pointed))] or [LAYERS[-1]]
 
@@ -345,8 +346,8 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
 
                 traceback.print_exc()
                 layer = "failed"
-                eyes = None
-                give_back()
+            eyes = None
+            give_back()  # (not inside the except: there the error itself still holds on to all the layer had loaded)
     tell(0.99, "Saving", eta=2, force=True)
     return out, {"person": float(you.mean()), "change": float(np.abs(out.astype(int) - rgb.astype(int)).mean()), "seconds": time.time() - start,
                  "finder_layer": layer}
