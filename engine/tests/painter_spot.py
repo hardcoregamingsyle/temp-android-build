@@ -13,7 +13,8 @@ asked: the share of looks at which an AI is also asked for the person (clicks, a
 answers. scraps: it should answer with a small scrap then, not with nothing: an app that gets nothing takes the whole photo.
 decoy: how much it counts that a tap gets a piece well away from the person, not nothing (decoyall: every question does).
 fdrown: how much a finder's inner picture counts (-1: as much as a cut-out AI's); with 0 it no longer pulls once it has lost
-the people. again: every AI sees a view so many times in a row (its reading without noise is needed only once).
+the people. fasked: how often a finder is also told not to see the person, besides having its inner picture drowned (-1: as
+often as asked says; 0 is what the phone does). again: every AI sees a view so many times in a row (its reading without noise is needed only once).
 hard: from the third round on they no longer take turns: who still finds more of the person is asked more often. fit: wide
 counts only for people who are larger than a piece (half of the longer side); of others a piece shows all there is.
 loud: the noise may be so many times as large (the app's Strong).
@@ -47,7 +48,7 @@ class Spot:
     ready = {}  # the AIs, shared by all recipes
 
     def __init__(self, words):
-        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1, wide=0.0, scraps=0, decoy=0.0, decoyall=0.0, fdrown=-1.0, again=1, hard=0, fit=0, loud=1.0)
+        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1, wide=0.0, scraps=0, decoy=0.0, decoyall=0.0, fdrown=-1.0, fasked=-1.0, again=1, hard=0, fit=0, loud=1.0)
         for word in words.split(";"):
             k, v = word.split("=", 1)
             self.how[k] = type(self.how[k])(v)
@@ -160,7 +161,7 @@ class Spot:
                 else:
                     states[number] = rng.bit_generator.state
                 drown = how["fdrown"] if how["fdrown"] >= 0 and eye.name in self.finders else how["drown"]
-                part, still = P.one_look(now, photo, who, who, eye, chance, how["cleaned"], False, how["plain"], Spot.ready.get(eye.name + " inside"), drown, how["asked"], scraps=how["scraps"], centred=how["centred"])
+                part, still = P.one_look(now, photo, who, who, eye, chance, how["cleaned"], False, how["plain"], Spot.ready.get(eye.name + " inside"), drown, how["fasked"] if how["fasked"] >= 0 and eye.name in self.finders else how["asked"], scraps=how["scraps"], centred=how["centred"])
                 holds[number] = 0.5 * holds[number] + 0.5 * still
                 if part.requires_grad:
                     (way,) = torch.autograd.grad(part, now)
