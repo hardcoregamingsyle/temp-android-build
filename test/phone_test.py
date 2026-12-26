@@ -312,8 +312,12 @@ def choose(names, api):
     while time.time() < end:
         found = [n for n in screen() if PKG not in n.package and min(n.size) > 150 and n.size[0] < 700
                  and (re.search(r"photo|media item|image", n.desc, re.I) or n.id.endswith("icon_thumbnail"))]
-        if len(found) >= len(names):
-            for n in sorted(found, key=lambda n: (n.box[1], n.box[0]))[:len(names)]:
+        spots = {}  # (some phones list a picture twice, itself and its frame: a second tap would take it out again)
+        for n in sorted(found, key=lambda n: (n.box[1], n.box[0])):
+            if all(abs(n.middle[0] - x) + abs(n.middle[1] - y) > 100 for x, y in spots):
+                spots[n.middle] = n
+        if len(spots) >= len(names):
+            for n in list(spots.values())[:len(names)]:
                 n.tap()
             break
         time.sleep(2)
