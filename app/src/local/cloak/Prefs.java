@@ -8,14 +8,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /** Everything the app remembers. */
 final class Prefs {
-    private static final int HISTORY_SIZE = 10;
+    private static final int HISTORY_SIZE = 20;
+    private static final int SEEN_SIZE = 1000;
+    private static final Object LOCK = new Object(); // two threads may finish a photo at once
 
     private final SharedPreferences store;
 
@@ -24,72 +23,72 @@ final class Prefs {
                 .getSharedPreferences("cloak", Context.MODE_PRIVATE);
     }
 
-    String host() {
-        return store.getString("host", "");
-    }
-
-    int port() {
-        return store.getInt("port", 8443);
-    }
-
-    String pin() {
-        return store.getString("pin", "");
-    }
-
-    String token() {
-        return store.getString("token", "");
-    }
-
-    boolean paired() {
-        return host().length() > 0 && pin().length() > 0 && token().length() > 0;
-    }
-
-    void savePairing(String host, int port, String pin, String token) {
-        store.edit().putString("host", host).putInt("port", port)
-                .putString("pin", pin).putString("token", token).commit();
-    }
-
-    void forgetPairing() {
+    /** Version 0.2 worked through a laptop. What it kept for that is no longer needed. */
+    boolean forgetLaptop() {
+        if (!store.contains("level") && !store.contains("token") && !store.contains("saved")) {
+            return false;
+        }
         store.edit().remove("host").remove("port").remove("pin").remove("token")
-                .remove("offered").commit();
+                .remove("offered").remove("saved").remove("level").commit();
+        return true;
     }
 
-    String level() {
-        return store.getString("level", "strong");
+    // ---- strength ----
+
+    String strength() {
+        return store.getString("strength", "normal");
     }
 
-    void setLevel(String level) {
-        store.edit().putString("level", level).apply();
+    void setStrength(String name) {
+        store.edit().putString("strength", name).apply();
     }
 
-    /** Can this laptop do that strength? Yes for all until it has said which it can do. */
-    boolean offers(String level) {
-        String offered = store.getString("offered", "");
-        return offered.length() == 0 || Arrays.asList(offered.split(",")).contains(level);
+    /** Times the noise the network was taught with. */
+    float loudness() {
+        String name = strength();
+        return "gentle".equals(name) ? 0.7f : "strong".equals(name) ? 1.4f : 1.0f;
     }
 
-    void setOffered(List<String> levels) {
-        StringBuilder text = new StringBuilder();
-        for (String level : levels) {
-            text.append(text.length() == 0 ? "" : ",").append(level);
-        }
-        if (!text.toString().equals(store.getString("offered", ""))) {
-            store.edit().putString("offered", text.toString()).apply();
-        }
+    // ---- new camera photos ----
+
+    /** Since when (in seconds) new camera photos are protected by themselves; 0 = they are not. */
+    long since() {
+        return store.getLong("since", 0);
     }
 
-    /** The strength to use: the picked one, or the gentlest one the laptop can do. */
-    String usableLevel() {
-        String picked = level();
-        if (!offers(picked)) {
-            for (String other : Words.LEVELS) {
-                if (offers(other)) {
-                    return other;
+    void setSince(long seconds) {
+        store.edit().putLong("since", seconds).commit();
+    }
+
+    boolean isSeen(long id) {
+        return (store.getString("seen", ",")).contains("," + id + ",");
+    }
+
+    /** Remembers a camera photo as dealt with; only the newest ones are kept. */
+    void addSeen(long id) {
+        synchronized (LOCK) {
+            String[] old = store.getString("seen", ",").split(",");
+            StringBuilder text = new StringBuilder(",");
+            for (int i = Math.max(0, old.length - SEEN_SIZE); i < old.length; i++) {
+                if (old[i].length() > 0) {
+                    text.append(old[i]).append(',');
                 }
             }
+            store.edit().putString("seen", text.append(id).append(',').toString()).commit();
         }
-        return picked;
     }
+
+    /** How often work on this photo was begun; only the last photo is remembered. */
+    int tries(long id) {
+        return store.getLong("tried", 0) == id ? store.getInt("tries", 0) : 0;
+    }
+
+    void addTry(long id) {
+        int next = tries(id) + 1;
+        store.edit().putLong("tried", id).putInt("tries", next).commit();
+    }
+
+    // ---- messages ----
 
     boolean askedForNotifications() {
         return store.getBoolean("askedNotify", false);
@@ -99,43 +98,50 @@ final class Prefs {
         store.edit().putBoolean("askedNotify", true).apply();
     }
 
-    boolean isSaved(String jobId) {
-        return store.getStringSet("saved", new HashSet<String>()).contains(jobId);
-    }
+    // ---- what was made ----
 
-    /** Remembers that a job's photo is in the gallery. */
-    void addSaved(String jobId, String uri, String level, long created) {
-        // The set that getStringSet returns must not be changed, so work on a copy.
-        Set<String> ids = new HashSet<String>(store.getStringSet("saved", new HashSet<String>()));
-        ids.add(jobId);
-        JSONArray next = new JSONArray();
-        try {
-            JSONObject entry = new JSONObject();
-            entry.put("uri", uri);
-            entry.put("level", level);
-            entry.put("created", created);
-            next.put(entry);
-            JSONArray old = new JSONArray(store.getString("history", "[]"));
-            for (int i = 0; i < old.length() && next.length() < HISTORY_SIZE; i++) {
-                next.put(old.getJSONObject(i));
+    void addMade(Made made) {
+        synchronized (LOCK) {
+            JSONArray next = new JSONArray();
+            try {
+                JSONObject entry = new JSONObject();
+                entry.put("uri", made.uri);
+                entry.put("created", made.created);
+                next.put(entry);
+                JSONArray old = new JSONArray(store.getString("history", "[]"));
+                for (int i = 0; i < old.length() && next.length() < HISTORY_SIZE; i++) {
+                    next.put(old.getJSONObject(i));
+                }
+            } catch (JSONException ignored) {
+                // A broken history only loses old lines on the screen.
             }
-        } catch (JSONException ignored) {
-            // A broken history only loses old lines on the screen.
+            store.edit().putString("history", next.toString()).commit();
         }
-        store.edit().putStringSet("saved", ids).putString("history", next.toString()).commit();
     }
 
-    /** Photos already saved, newest first. */
-    List<JSONObject> history() {
-        List<JSONObject> list = new ArrayList<JSONObject>();
+    /** The photos protected last, newest first. */
+    List<Made> made() {
+        List<Made> list = new ArrayList<Made>();
         try {
             JSONArray array = new JSONArray(store.getString("history", "[]"));
             for (int i = 0; i < array.length(); i++) {
-                list.add(array.getJSONObject(i));
+                JSONObject entry = array.getJSONObject(i);
+                list.add(new Made(entry.optString("uri", ""), entry.optLong("created", 0)));
             }
         } catch (JSONException ignored) {
             // Show what could be read.
         }
         return list;
+    }
+
+    /** A protected photo: where it is, and when it was made (in seconds). */
+    static final class Made {
+        final String uri;
+        final long created;
+
+        Made(String uri, long created) {
+            this.uri = uri;
+            this.created = created;
+        }
     }
 }

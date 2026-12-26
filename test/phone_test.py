@@ -2,12 +2,13 @@
 
     python test/phone_test.py <app.apk> <folder for pictures and results>
 
-The real laptop helper runs on this machine with a pretend worker, which hands every
-photo back unchanged (with REAL_WORKER=1: with the real noise tool, cut down to a few steps,
-and one photo). With BEFORE=<file>, the version people have now, it also checks that this app installs
-on top of that one and stays connected. The virtual phone reaches this machine at 10.0.2.2. Every step is
-checked and the screens are saved as pictures. Exit code 0 = every check passed.
+Photos are picked, shared and "taken" on the phone; every protected copy is compared with what the
+Python painter draws with the same network (taken out of the app file itself). With BEFORE=<file>,
+the version people have now, it also checks that this app installs on top of that one; the old
+version worked through a laptop, whose helper then runs on this machine (the virtual phone reaches
+it at 10.0.2.2). Every step is checked and the screens are saved. Exit code 0 = every check passed.
 """
+import hashlib
 import json
 import os
 import re
@@ -17,20 +18,23 @@ import threading
 import time
 import traceback
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
+import numpy as np
+from PIL import Image, ImageDraw, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "engine"), str(ROOT / "engine" / "tests")]
+import painter_export  # noqa: E402
+from cloak import painter  # noqa: E402
+
 APK, OUT = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 WORK = OUT / "work"
 PKG = "local.cloak"
 PORT = 8443
-FAKE_SECONDS = 25  # how long the pretend worker takes for a photo
-REAL = os.environ.get("REAL_WORKER") == "1"
 BEFORE = os.environ.get("BEFORE", "")
-SAMPLE = ROOT / "models" / "code" / "U-2-Net" / "test_data" / "test_human_images" / "photo-1552374196-c4e7ffc6e126.jpeg"
-PARTS = ROOT / "models" / "weights" / "google" / "selfie_multiclass_256x256.tflite"  # the body-parts model
+NET = painter_export.read(zipfile.ZipFile(APK).read("assets/painter.bin"))
 checks = []
 shots = 0
 
@@ -60,8 +64,16 @@ class Node:
     def size(self):
         return self.box[2] - self.box[0], self.box[3] - self.box[1]
 
+    @property
+    def middle(self):
+        return (self.box[0] + self.box[2]) // 2, (self.box[1] + self.box[3]) // 2
+
     def tap(self):
-        sh(f"input tap {(self.box[0] + self.box[2]) // 2} {(self.box[1] + self.box[3]) // 2}")
+        sh("input tap %d %d" % self.middle)
+        time.sleep(0.7)
+
+    def hold(self):
+        sh("input swipe %d %d %d %d 1200" % (self.middle * 2))
         time.sleep(0.7)
 
 
@@ -94,7 +106,11 @@ def look(pattern=None, id=None, nodes=None):
     return None
 
 
-def wait(pattern=None, seconds=45, id=None, scroll=False):
+def scroll(down=True):
+    sh("input swipe 500 1500 500 700 300" if down else "input swipe 500 700 500 2100 200")
+
+
+def wait(pattern=None, seconds=45, id=None, scrolling=False):
     end, turn = time.time() + seconds, 0
     while True:
         found = look(pattern, id)
@@ -103,9 +119,9 @@ def wait(pattern=None, seconds=45, id=None, scroll=False):
         if time.time() > end:
             shot("missing")
             raise RuntimeError(f"not on the screen after {seconds}s: {pattern or id}")
-        if scroll:
+        if scrolling:
             turn += 1
-            sh("input swipe 500 1500 500 700 300" if turn % 4 else "input swipe 500 700 500 2100 200")
+            scroll(turn % 4 != 0)
         time.sleep(1)
 
 
@@ -147,85 +163,53 @@ def open_app():
     sh(f"am start -W -n {PKG}/.MainActivity")
 
 
-# ---------------------------------------------------------------- the laptop helper
+def home():
+    sh("input keyevent 3")
+    time.sleep(1)
 
-class Helper:
-    def __init__(self):
-        self.lines = []
-        env = dict(os.environ, CLOAK_FAKE_LEVELS="strong", CLOAK_FAKE_SECONDS=str(FAKE_SECONDS), PYTHONUNBUFFERED="1")
-        self.jobs = WORK / "jobs"
-        self.proc = subprocess.Popen(
-            [sys.executable, str(ROOT / "server" / "cloak_server.py"), "--host", "127.0.0.1", "--port", str(PORT),
-             "--worker", str(ROOT / ("test/short_worker.py" if REAL else "server/fake_worker.py")), "--python", sys.executable,
-             "--state", str(WORK / "state"), "--jobs", str(self.jobs)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
-        threading.Thread(target=self._read, daemon=True).start()
 
-    def _read(self):
-        with open(OUT / "helper.txt", "w", encoding="utf-8") as log:
-            for line in self.proc.stdout:
-                self.lines.append(line.rstrip("\n"))
-                log.write(re.sub(r"code: \d{6}", "code: ......", line))
-                log.flush()
-
-    def say(self, words):
-        self.proc.stdin.write(words + "\n")
-        self.proc.stdin.flush()
-
-    def last(self, pattern, seconds=100):
-        end = time.time() + seconds
-        while time.time() < end:
-            for line in reversed(list(self.lines)):
-                found = re.search(pattern, line)
-                if found:
-                    return found[1]
-            time.sleep(0.5)
-        raise RuntimeError(f"the helper never said {pattern}")
-
-    def count(self, text):
-        return sum(text in line for line in list(self.lines))
-
-    def waiting(self):
-        return [p.name for p in self.jobs.iterdir()] if self.jobs.exists() else []
+def close_app():
+    """What the phone does with an app nobody looks at."""
+    home()
+    for _ in range(10):
+        sh(f"am kill {PKG}")
+        if sh(f"pidof {PKG}", check=False).strip() == "":
+            return True
+        time.sleep(1)
+    return False
 
 
 # ---------------------------------------------------------------- test photos
 
-def make_photos():
-    """A sideways camera photo with a place and a date hidden in it, and a big one."""
-    def scene(size, seed):
-        w, h = size
-        ramp = Image.linear_gradient("L")
-        img = Image.merge("RGB", (ramp.resize(size), ramp.rotate(90).resize(size), ramp.rotate(180).resize(size)))
-        draw = ImageDraw.Draw(img)
-        draw.rectangle((0, 0, w // 6, h // 6), fill=(230, 40, 40))  # top left, to see that it is upright
-        draw.ellipse((w // 3, h // 3, w // 3 + h // 3, h // 3 + h // 3), fill=(40, 60, 200 - seed * 60))
-        return img
-
-    side = scene((2000, 3000), 0)
-    if REAL:  # the real tool needs a person in the photo: a public sample photo
-        side = Image.open(SAMPLE).convert("RGB")
-        side = side.resize((1500, round(1500 * side.height / side.width)), Image.LANCZOS)
-    exif = Image.Exif()
-    exif[0x0112] = 6  # "turn me a quarter to be upright"
-    exif[0x010F] = "SecretCamera"
-    exif.get_ifd(0x8825).update({1: "N", 2: (0.0, 0.0, 1.0), 3: "E", 4: (0.0, 0.0, 1.0)})
-    side.rotate(90, expand=True).save(WORK / "photo_a.jpg", quality=93, exif=exif)
-    if REAL:
-        return {"photo_a.jpg": side.size}
-    grain = Image.merge("RGB", [Image.effect_noise((4000, 3000), 30) for _ in range(3)])
-    big = Image.blend(scene((4000, 3000), 1), grain, 0.35)
-    big.save(WORK / "photo_b.jpg", quality=93)
-    return {"photo_a.jpg": (2000, 3000), "photo_b.jpg": (4000, 3000)}
+def scene(w, h, seed):
+    """A made-up photo: soft ground, a few things, grain in one half."""
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    base = 120 + 70 * np.sin(x / (w / (3 + seed % 4))) * np.cos(y / (h / 4)) + (x > w / 2) * rng.normal(0, 16, (h, w)).astype(np.float32)
+    img = Image.fromarray(np.clip(base[..., None] + np.array([10 * (seed % 3), 0, -12], np.float32), 0, 255).astype(np.uint8))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 0, w // 6, h // 6), fill=(230, 40, 40))  # top left, to see that it is upright
+    draw.ellipse((w // 3, h // 3, w // 3 + h // 3, h // 3 + h // 3), fill=(40, 60 + 20 * (seed % 5), 200))
+    return img
 
 
-def put_on_phone(name, api):
-    # the bare Android 10 to 12 phones list only "Recent" and "Downloads" in their file screen
-    folder = "Pictures" if api >= 33 else "Download"
+def make_photo(name, w, h, seed, sideways=False):
+    img, more = scene(w, h, seed), {}
+    if sideways:  # as a phone's camera writes it, with a place and a camera hidden in it
+        exif = Image.Exif()
+        exif[0x0112] = 6  # "turn me a quarter to be upright"
+        exif[0x010F] = "SecretCamera"
+        exif.get_ifd(0x8825).update({1: "N", 2: (0.0, 0.0, 1.0), 3: "E", 4: (0.0, 0.0, 1.0)})
+        img, more = img.rotate(90, expand=True), {"exif": exif}
+    img.save(WORK / name, **({} if name.endswith(".png") else {"quality": 93}), **more)
+
+
+def put_on_phone(name, folder):
+    """Copies a photo to the phone and waits until its gallery knows it. Returns its number there."""
     path = f"/sdcard/{folder}/{name}"
     sh(f"mkdir -p /sdcard/{folder}")
     os.utime(WORK / name)  # the newest photo is the first one in the phone's picker
-    adb("push", str(WORK / name), path)
+    adb("push", str(WORK / name), path, timeout=240)
     sh(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{path}", check=False)
     sh(f"content call --uri content://media/external/file --method scan_file --arg /storage/emulated/0/{folder}/{name}", check=False)
     for _ in range(40):
@@ -243,217 +227,338 @@ def gallery():
     return sorted(n for n in listing.split() if n.startswith("cloak_"))
 
 
-def same_photo(name, saved, size):
-    """Pulls a saved photo and compares it with the one that was sent."""
+def arrived(before, count, seconds):
+    """Waits for `count` new protected photos and returns their names."""
+    end = time.time() + seconds
+    while True:
+        new = [n for n in gallery() if n not in before]
+        if len(new) >= count or time.time() > end:
+            time.sleep(1.5)
+            return [n for n in gallery() if n not in before]
+        time.sleep(1)
+
+
+def seconds_each(names):
+    """From the times in their names: how long one photo took."""
+    at = [int(n[15:17]) * 3600 + int(n[17:19]) * 60 + int(n[19:21]) + int(n[22:25]) / 1000 for n in sorted(names)]
+    return (at[-1] - at[0]) / (len(at) - 1) if len(at) > 1 else 0.0
+
+
+def pull(saved):
     local = WORK / saved
-    adb("pull", f"/sdcard/Pictures/Cloak/{saved}", str(local))
-    got, sent = Image.open(local), ImageOps.exif_transpose(Image.open(WORK / name)).convert("RGB")
-    check(f"{name}: came back upright and at full size", got.size == size == sent.size, got.size)
-    if got.size == sent.size:
-        gap = max(ImageStat.Stat(ImageChops.difference(got.convert("RGB"), sent)).mean)
-        if REAL:
-            check(f"{name}: is the photo that was sent, with noise in it", 0.05 < gap < 8.0, f"average difference {gap:.2f} of 255")
-            check(f"{name}: is a JPEG, as the real tool makes it", got.format == "JPEG" and saved.endswith(".jpg"), got.format)
-        else:
-            check(f"{name}: is the photo that was sent", gap < 2.0, f"average difference {gap:.2f} of 255")
-    raw = local.read_bytes()
-    clean = b"SecretCamera" not in raw and b"eXIf" not in raw and not dict(got.getexif())
-    check(f"{name}: no place, camera or date left inside", clean)
+    if not local.exists():
+        adb("pull", f"/sdcard/Pictures/Cloak/{saved}", str(local), timeout=240)
+    return local
 
 
-def choose_photo(name, api):
-    """Pick photos -> the phone's own picker -> the newest photo (or the one with this name)."""
-    wait(id="pick", scroll=True).tap()
+def same_as_python(name, saved, more=1.0):
+    """Is the saved photo what the Python painter draws? (likeness of the noise, average change in steps of 255)"""
+    got = np.asarray(Image.open(pull(saved)).convert("RGB"))
+    sent = np.asarray(ImageOps.exif_transpose(Image.open(WORK / name)).convert("RGB"))
+    if got.shape != sent.shape:
+        return 0.0, 0.0
+    want = WORK / "want.jpg"
+    Image.fromarray(painter.paint(NET, sent, more)).save(want, quality=95, subsampling=2)
+    a = got.astype(np.float32) - sent
+    b = np.asarray(Image.open(want)).astype(np.float32) - sent
+    alike = float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-9))
+    return alike, float(np.abs(a).mean())
+
+
+def check_photo(name, saved, more=1.0):
+    alike, moved = same_as_python(name, saved, more)
+    check(f"{name}: has the noise the Python painter draws", alike > 0.9 and moved > 0.3, f"{100 * alike:.1f} in 100 alike, {moved:.1f} steps on average")
+    return moved
+
+
+def check_nothing_hidden(saved):
+    got, raw = Image.open(pull(saved)), pull(saved).read_bytes()
+    clean = b"SecretCamera" not in raw and b"eXIf" not in raw and b"Exif" not in raw and b"hdrgm" not in raw and not dict(got.getexif())
+    check(f"{saved[-12:]}: a JPEG with no place, camera or date inside", clean and got.format == "JPEG", got.format)
+
+
+def choose(names, api):
+    """Pick photos -> the phone's own picker -> the newest photos (or the ones with these names)."""
+    open_app()
+    scroll(False)
+    wait(id="pick", scrolling=True).tap()
     time.sleep(3)
     shot("picker")
     if api < 33:  # Android 10 to 12: the phone's file screen
-        file = "^" + re.escape(name) + "$"
+        files = ["^" + re.escape(n) + "$" for n in names]
         end = time.time() + 8
-        while look(file) is None and time.time() < end:
+        while look(files[0]) is None and time.time() < end:
             time.sleep(1)
-        if look(file) is None:  # not among the recent ones: go through the folders
+        if any(look(f) is None for f in files):  # not among the recent ones: go through the folders
             wait("^Show roots$").tap()
             wait("^Downloads?$").tap()
             time.sleep(2)
-            names = look("^List view$")  # it starts with bare pictures, without their names
-            if names:
-                names.tap()
+            view = look("^List view$")  # it starts with bare pictures, without their names
+            if view:
+                view.tap()
                 time.sleep(1)
             shot("picker_folder")
-        wait(file, seconds=60).tap()
+        first = wait(files[0], seconds=60, scrolling=True)
+        if len(files) == 1:
+            first.tap()
+            return
+        first.hold()
+        for f in files[1:]:
+            wait(f, seconds=30, scrolling=True).tap()
+        shot("picker_many")
+        wait("^(open|select)$", seconds=20).tap()
         return
     end = time.time() + 60
     while time.time() < end:
         found = [n for n in screen() if PKG not in n.package and min(n.size) > 150 and n.size[0] < 700
                  and (re.search(r"photo|media item|image", n.desc, re.I) or n.id.endswith("icon_thumbnail"))]
-        if found:
-            min(found, key=lambda n: (n.box[1], n.box[0])).tap()
+        if len(found) >= len(names):
+            for n in sorted(found, key=lambda n: (n.box[1], n.box[0]))[:len(names)]:
+                n.tap()
             break
         time.sleep(2)
     else:
         shot("picker_empty")
         raise RuntimeError("no photo in the picker")
+    shot("picker_many")
     wait(r"^(add|done|select)\b", seconds=20).tap()
+
+
+def share_into_app(number):
+    """Share -> Cloak, as another app does it."""
+    sh(f"am start -W -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/{number} -n {PKG}/.MainActivity")
 
 
 # ---------------------------------------------------------------- the visit
 
-def run():
-    api = int(sh("getprop ro.build.version.sdk"))
-    print(f"virtual phone: Android {sh('getprop ro.build.version.release').strip()} (API {api}), {sh('wm size').strip()}", flush=True)
-    for setting in ("global window_animation_scale 0", "global transition_animation_scale 0",
-                    "global animator_duration_scale 0", "global hide_error_dialogs 1"):
-        sh(f"settings put {setting}", check=False)
-    sh("svc power stayon true; settings put system screen_off_timeout 1800000", check=False)  # the real tool takes minutes
-    sh("input keyevent 82; wm dismiss-keyguard", check=False)
-    sizes = make_photos()
-    helper = Helper()
-    code = helper.last(r"Pairing code: (\d{6})")
-    groups = helper.last(r"must show the same\):  ([0-9A-F ]{19})")
-
-    adb("logcat", "-c", check=False)
-    check("the app installs", "Success" in adb("install", "-r", str(APK), timeout=300))
+def first_look(api):
+    found = sh(f"dumpsys package {PKG}", check=False)
+    check("it may not use the internet at all", "android.permission.INTERNET" not in found and "requested permissions" in found)
     open_app()
-    wait("^Connect to your laptop$")
-    shot("connect")
-    check("first screen opens", True)
-
-    # ---- mistakes first
-    fill("address", "10.0.2.2:9")
-    fill("code", "123")
-    wait(id="connect", scroll=True).tap()
-    check("a short code is refused in plain words", wait("^The code has 6 digits"))
-    fill("code", code)
-    wait(id="connect", scroll=True).tap()
-    check("a wrong address is explained", wait("Can't reach your laptop", seconds=60))
-    shot("wrong_address")
-    fill("address", f"10.0.2.2:{PORT}")
-    fill("code", "000000" if code != "000000" else "111111")
-    wait(id="connect", scroll=True).tap()
-    dialog = wait("same four groups", seconds=60)
-    shot("check_groups")
-    check("phone and laptop show the same four groups", re.sub(r"\s+", " ", dialog.text).startswith(groups), "")
-    wait("^yes$").tap()
-    check("a wrong code is explained", wait("That code is wrong or too old", seconds=60))
-
-    # ---- the right way
-    fill("code", code)
-    wait(id="connect", scroll=True).tap()
-    wait("same four groups", seconds=60)
-    wait("^yes$").tap()
-    wait(id="pick", seconds=60)
-    time.sleep(2)
+    wait(id="pick")
+    time.sleep(1)
+    shot("first_screen")
     now = screen()
-    shot("main")
-    check("connected, main screen opens", True)
+    check("the first screen opens and is ready to go", look(id="pick", nodes=now) is not None and look(id="status", nodes=now) is None)
     check("the clock at the top can be read", *clock_can_be_read())
-    levels = {k: look(id="level_" + k, nodes=now) for k in ("clean", "balanced", "strong")}
-    check("strengths the laptop cannot do are grey", not levels["clean"].enabled and not levels["balanced"].enabled and levels["strong"].enabled)
-    check("the strength it can do is picked", levels["strong"].checked and not levels["clean"].checked)
-    check("and the app says why", look("cannot do the grey ones", nodes=now))
+    check("normal strength is picked", look(id="normal", nodes=now).checked and not look(id="strong", nodes=now).checked)
     check("it says what it cannot promise", look("does not stop deepfakes", nodes=now))
 
-    # ---- first photo, app open
-    put_on_phone("photo_a.jpg", api)
-    choose_photo("photo_a.jpg", api)
+
+def one_photo(api, folder):
+    make_photo("photo_a.jpg", 3000, 4000, 1, sideways=True)
+    put_on_phone("photo_a.jpg", folder)
+    before, began = gallery(), time.time()
+    choose(["photo_a.jpg"], api)
     if api >= 33:
         ask = wait(r"send you notifications", seconds=30)
-        shot("may_notify")
         check("asks once whether it may send messages", ask)
         wait("^allow$").tap()
-    wait(r"^Photo ", seconds=60, scroll=True)
-    shot("sent")
-    wait("Saved to your gallery", seconds=1200 if REAL else 120, scroll=not REAL)
-    shot("saved")
-    saved = gallery()
-    check("the photo is saved in Pictures/Cloak", len(saved) == 1, saved)
-    if saved:
-        same_photo("photo_a.jpg", saved[0], sizes["photo_a.jpg"])
+    new = arrived(before, 1, 90)
+    check("a picked 12-megapixel photo is saved in Pictures/Cloak", len(new) == 1, f"{time.time() - began:.0f} s with all the tapping")
+    wait("^Share the protected photo$", seconds=30)
+    shot("one_done")
+    got = Image.open(pull(new[0]))
+    check("photo_a.jpg: upright and at full size", got.size == (3000, 4000), got.size)
+    check_photo("photo_a.jpg", new[0])
+    check_nothing_hidden(new[0])
+
+
+def many_photos(api, folder):
+    sizes = {"many_1.jpg": (4000, 3000), "many_2.jpg": (3000, 4000), "many_3.jpg": (4032, 3024), "many_4.jpg": (3024, 4032), "many_5.jpg": (3840, 2160)}
+    for i, (name, (w, h)) in enumerate(sizes.items()):
+        make_photo(name, w, h, 10 + i)
+        put_on_phone(name, folder)
+    before = gallery()
+    choose(list(sizes), api)
+    time.sleep(1.0)
+    shot("working")
+    home()  # people do not wait: the app is left while it works
+    new = arrived(before, len(sizes), 180)
+    check("five photos at once, with the app left behind: all are there", len(new) == len(sizes), new)
+    print(f"   {seconds_each(new):.1f} s for one 12-megapixel photo on this virtual phone", flush=True)
+    for name, size in sizes.items():
+        mine = [n for n in new if Image.open(pull(n)).size == size]
+        check(f"{name} came back once", len(mine) == 1, mine)
+        if mine:
+            check_photo(name, mine[0])
+    check("and a message says so", re.search(r"5 photos are protected", sh("dumpsys notification --noredact", check=False)))
+    open_app()
+    wait("^Share the 5 protected photos$", seconds=30)
+    shot("many_done")
+
+
+def odd_photos(api, folder):
+    make_photo("tiny.png", 500, 400, 30)
+    see_through = Image.open(WORK / "tiny.png").convert("RGBA")
+    see_through.putalpha(Image.linear_gradient("L").resize(see_through.size))
+    see_through.save(WORK / "tiny.png")
+    put_on_phone("tiny.png", folder)
+    before = gallery()
+    choose(["tiny.png"], api)
+    new = arrived(before, 1, 60)
+    check("a tiny see-through picture comes back larger", len(new) == 1 and Image.open(pull(new[0])).size == (1024, 819), Image.open(pull(new[0])).size if new else "nothing")
+    make_photo("huge.jpg", 8000, 6000, 31)
+    put_on_phone("huge.jpg", folder)
+    before = gallery()
+    choose(["huge.jpg"], api)
+    new = arrived(before, 1, 120)
+    check("a 48-megapixel photo comes back at 4096", len(new) == 1 and Image.open(pull(new[0])).size == (4096, 3072), Image.open(pull(new[0])).size if new else "nothing")
+    share_into_app(999999)
+    scroll(False)
+    check("a shared photo it may not read is explained", wait("Could not read that photo", seconds=40, scrolling=True))
+    shot("cannot_read")
+
+
+def strength(api, folder):
+    open_app()
+    scroll(False)
+    moved = {}
+    for name, more in (("strong", 1.4), ("gentle", 0.7), ("normal", 1.0)):
+        wait(id=name, scrolling=True).tap()
+        make_photo("again.jpg", 1600, 1200, 40)
+        put_on_phone("again.jpg", folder)
+        before = gallery()
+        choose(["again.jpg"], api)
+        new = arrived(before, 1, 60)
+        moved[name] = same_as_python("again.jpg", new[0], more) if new else (0, 0)
+    check("strong is louder than normal, gentle softer, as Python says", all(a > 0.9 for a, _ in moved.values()) and moved["strong"][1] > moved["normal"][1] > moved["gentle"][1],
+          {k: f"{100 * a:.0f} alike, {m:.1f} steps" for k, (a, m) in moved.items()})
+
+
+def by_itself(api):
+    yes = r"^(allow|allow all|while using the app|always allow all)$"
+    open_app()
+    scroll(True)
+    wait(id="by_itself", scrolling=True).tap()
+    wait(r"^(don.t allow|deny)$", seconds=30).tap()
+    shot("not_allowed")
+    check("without the right to see photos it says what to do", wait("Cloak has to see your photos"))
+    wait("^not now$").tap()
+    check("and the switch stays off", not wait(id="by_itself", scrolling=True).checked)
+    look(id="by_itself").tap()
+    wait(yes, seconds=30).tap()
     time.sleep(2)
-    check("and it is gone from the laptop", helper.waiting() == [], helper.waiting())
-    if REAL:
-        helper.say("quit")
-        return
+    shot("by_itself")
+    check("with the right it is on", wait(id="by_itself", scrolling=True).checked)
+    make_photo("cam_1.jpg", 4000, 3000, 50, sideways=False)
+    before = gallery()
+    put_on_phone("cam_1.jpg", "DCIM/Camera")
+    first = digest("DCIM/Camera/cam_1.jpg")
+    new = arrived(before, 1, 120)
+    check("a new camera photo is protected by itself", len(new) == 1, new)
+    if new:
+        check_photo("cam_1.jpg", new[0])
+    check("the photo itself is untouched", digest("DCIM/Camera/cam_1.jpg") == first)
+    check("the app is closed", close_app())
+    before = gallery()
+    for i in (2, 3, 4):
+        make_photo(f"cam_{i}.jpg", 3000 + 100 * i, 2400, 50 + i)
+        put_on_phone(f"cam_{i}.jpg", "DCIM/Camera")
+    make_photo("not_camera.jpg", 1500, 1100, 60)
+    put_on_phone("not_camera.jpg", "Pictures")
+    new = arrived(before, 3, 150)
+    time.sleep(8)
+    new = [n for n in gallery() if n not in before]
+    sizes = sorted(Image.open(pull(n)).size[0] for n in new)
+    check("with the app closed, three more are protected too, each once, and nothing else", sizes == [3200, 3300, 3400], sizes)
+    check("a message says so", re.search(r"photos? (is|are) protected", sh("dumpsys notification --noredact", check=False)))
 
-    # ---- second photo, app closed while the laptop works
-    put_on_phone("photo_b.jpg", api)
-    open_app()
-    done_before = helper.count("POST /jobs  201")
-    choose_photo("photo_b.jpg", api)
-    end = time.time() + 180
-    while helper.count("POST /jobs  201") == done_before and time.time() < end:
-        time.sleep(1)
-    check("a 12-megapixel photo is sent", helper.count("POST /jobs  201") == done_before + 1)
-    sh("input keyevent 3")
-    for _ in range(10):  # the phone only closes an app that has nothing left to do
-        time.sleep(1)
-        sh(f"am kill {PKG}")
-        if sh(f"pidof {PKG}", check=False).strip() == "":
-            break
-    check("the app is closed, and the laptop is still working", sh(f"pidof {PKG}", check=False).strip() == "" and len(gallery()) == 1)
-    time.sleep(FAKE_SECONDS + 5)
-    sh(f"cmd jobscheduler run -f {PKG} 1", check=False)
-    end = time.time() + 90
-    while len(gallery()) < 2 and time.time() < end:
-        time.sleep(2)
-    second = [n for n in gallery() if n not in saved]
-    check("with the app closed, the finished photo still arrives", len(second) == 1, gallery())
-    if second:
-        time.sleep(2)
-        same_photo("photo_b.jpg", second[0], sizes["photo_b.jpg"])
-    check("and a message says so", "Your protected photo is ready" in sh("dumpsys notification --noredact", check=False))
-    open_app()
-    wait("Saved to your gallery", seconds=60, scroll=True)
-    shot("both_saved")
 
-    # ---- odd cases
-    sh(f"am start -W -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/999999 -n {PKG}/.MainActivity")
-    sh("input swipe 500 700 500 2100 200")
-    check("a shared photo it may not read is explained", wait("Could not read", seconds=40, scroll=True))
+def digest(path):
+    return hashlib.sha256(adb("exec-out", f"cat /sdcard/{path}", binary=True, timeout=240)).hexdigest()
+
+
+def after_restart(api):
+    adb("reboot", check=False)
+    time.sleep(10)
+    adb("wait-for-device", timeout=240)
+    end = time.time() + 300
+    while sh("getprop sys.boot_completed", check=False).strip() != "1" and time.time() < end:
+        time.sleep(3)
+    time.sleep(40)  # the phone tells its apps one after the other
+    sh("input keyevent 82; wm dismiss-keyguard", check=False)
+    before = gallery()
+    make_photo("cam_5.jpg", 2800, 2100, 55)
+    put_on_phone("cam_5.jpg", "DCIM/Camera")
+    new = arrived(before, 1, 180)
+    check("after the phone was restarted, camera photos are still protected", [Image.open(pull(n)).size for n in new] == [(2800, 2100)], new)
+    open_app()
+    scroll(True)
+    wait(id="by_itself", scrolling=True).tap()
+    time.sleep(1)
+    before = gallery()
+    make_photo("cam_6.jpg", 2600, 2100, 56)
+    put_on_phone("cam_6.jpg", "DCIM/Camera")
+    check("switched off, it leaves them alone", arrived(before, 1, 25) == [])
+
+
+def buttons(api):
+    number = put_on_phone("cam_1.jpg", "DCIM/Camera")
+    before = gallery()
+    share_into_app(number)
+    new = arrived(before, 1, 60)
+    check("Share -> Cloak protects the photo", len(new) == 1, new)
+    scroll(False)
+    wait("^Share the protected photo$", seconds=30, scrolling=True).tap()
+    time.sleep(3)
+    shot("share")
+    top = sh("dumpsys activity activities | grep -iE 'ResumedActivity|mFocusedApp'", check=False)
+    check("its share button opens the phone's share screen", re.search(r"chooser|resolver|sharesheet", top, re.I), top.strip()[:150])
+    sh("input keyevent 4")
+    open_app()
+    wait("^Look$", scrolling=True).tap()
+    time.sleep(4)
+    shot("look")
+    top = sh("dumpsys activity activities | grep -iE 'ResumedActivity|mFocusedApp'", check=False)
+    check("Look opens the photo in the gallery", PKG not in top.splitlines()[0] or look("open your gallery"), top.strip()[:150])
+    sh("input keyevent 4")
     sh("cmd uimode night yes", check=False)
     time.sleep(3)
     open_app()
-    wait(id="pick", scroll=True)
+    scroll(False)
+    wait(id="pick", scrolling=True)
     shot("dark")
-    check("also on the dark page", *clock_can_be_read())
+    check("also on the dark page the clock can be read", *clock_can_be_read())
     sh("cmd uimode night no", check=False)
     time.sleep(3)
-
-    # ---- the other buttons
-    open_app()
-    wait("^Look at it$", scroll=True).tap()
-    time.sleep(4)
-    shot("look_at_it")
-    sh("input keyevent 4")
-    open_app()
-    put_on_phone("photo_a.jpg", api)
-    before = helper.count("POST /jobs  201")
-    choose_photo("photo_a.jpg", api)
-    wait("^Stop and remove$", seconds=60, scroll=True).tap()
-    wait("^stop it$").tap()
-    end = time.time() + 40
-    while (helper.waiting() or helper.count("POST /jobs  201") == before) and time.time() < end:
-        time.sleep(1)
-    check("stop and remove clears the photo from the laptop", helper.count("POST /jobs  201") == before + 1 and helper.waiting() == [], helper.waiting())
-    check("and nothing new was saved", len(gallery()) == 2, gallery())
-    wait("^Change laptop or address$", scroll=True).tap()
-    wait("^Change laptop$").tap()
-    check("the phone can let go of the laptop", wait("^Connect to your laptop$"))
-    shot("let_go")
-    never_crashed("the app never crashed", "phone_log.txt")
-    if BEFORE:
-        update(helper, api)
-        never_crashed("nor did it crash after the update", "phone_log_update.txt")
-    helper.say("quit")
 
 
 def never_crashed(name, file):
     """Reads the phone's log since the last time this was asked."""
     log = adb("logcat", "-d", "-b", "crash,main", check=False, timeout=120)
     (OUT / file).write_text(log[-400000:], encoding="utf-8")
-    crashes = [line for line in log.splitlines() if "FATAL EXCEPTION" in line or f"Process: {PKG}" in line]
-    check(name, not any(PKG in line for line in crashes), crashes[:2])
+    crashes = [line for line in log.splitlines() if "FATAL EXCEPTION" in line or f"Process: {PKG}" in line or ("Fatal signal" in line and "cloak" in line)]
+    check(name, not any("cloak" in line for line in crashes), crashes[:2])
     adb("logcat", "-c", "-b", "crash,main", check=False)
+
+
+# ---------------------------------------------------------------- from version 0.2, which had a laptop behind it
+
+class Helper:
+    def __init__(self):
+        self.lines = []
+        env = dict(os.environ, CLOAK_FAKE_LEVELS="strong", CLOAK_FAKE_SECONDS="5", PYTHONUNBUFFERED="1")
+        self.proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "server" / "cloak_server.py"), "--host", "127.0.0.1", "--port", str(PORT),
+             "--worker", str(ROOT / "server" / "fake_worker.py"), "--python", sys.executable,
+             "--state", str(WORK / "state"), "--jobs", str(WORK / "jobs")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.lines.append(line.rstrip("\n"))
+
+    def last(self, pattern, seconds=100):
+        end = time.time() + seconds
+        while time.time() < end:
+            for line in reversed(list(self.lines)):
+                found = re.search(pattern, line)
+                if found:
+                    return found[1]
+            time.sleep(0.5)
+        raise RuntimeError(f"the helper never said {pattern}")
 
 
 def version():
@@ -461,65 +566,95 @@ def version():
     return found[1] if found else "none"
 
 
-def update(helper, api):
-    """The version people have now, connected to the laptop; then this app on top of it."""
+def update(api, folder):
+    """The version people have now, connected to a laptop; then this app on top of it."""
     adb("uninstall", PKG, check=False)
     check("the earlier version installs", "Success" in adb("install", str(ROOT / BEFORE), timeout=300))
-    old, codes = version(), helper.count("Pairing code:")
-    helper.say("code")
-    end = time.time() + 30
-    while helper.count("Pairing code:") == codes and time.time() < end:
-        time.sleep(0.5)
-    open_app()
-    wait("^Connect to your laptop$")
-    fill("address", f"10.0.2.2:{PORT}")
-    fill("code", helper.last(r"Pairing code: (\d{6})"))
-    wait(id="connect", scroll=True).tap()
-    wait("same four groups", seconds=60)
-    wait("^yes$").tap()
-    wait(id="pick", seconds=60)
-    check("this app installs on top of it", "Success" in adb("install", "-r", str(APK), timeout=300))
-    check("and it is a newer version", version() not in (old, "none"), f"{old} -> {version()}")
-    open_app()
-    check("it is still connected after the update", wait(id="pick", seconds=60))
-    time.sleep(2)
-    shot("after_update")
-    had = gallery()
-    put_on_phone("photo_a.jpg", api)
-    choose_photo("photo_a.jpg", api)
-    end = time.time() + 120
-    while len(gallery()) == len(had) and time.time() < end:
-        time.sleep(2)
-        if look("^allow$"):  # it asks about messages once more after a fresh install
-            look("^allow$").tap()
-    check("and a photo still comes back protected", len(gallery()) == len(had) + 1, gallery())
+    old, helper = version(), Helper()
+    try:
+        code = helper.last(r"Pairing code: (\d{6})")
+        open_app()
+        wait("^Connect to your laptop$")
+        fill("address", f"10.0.2.2:{PORT}")
+        fill("code", code)
+        wait(id="connect", scrolling=True).tap()
+        wait("same four groups", seconds=60)
+        wait("^yes$").tap()
+        wait(id="pick", seconds=60)
+        jobs = sh(f"dumpsys jobscheduler | grep -c 'JOB.*{PKG}'", check=False).strip()
+        check("this app installs on top of it", "Success" in adb("install", "-r", str(APK), timeout=300))
+        check("and it is a newer version", version() not in (old, "none"), f"{old} -> {version()}")
+        open_app()
+        check("it opens on the new screen", wait(id="by_itself", seconds=60, scrolling=True))
+        shot("after_update")
+        time.sleep(3)
+        left = sh(f"dumpsys jobscheduler | grep 'JOB #.*{PKG}'", check=False).strip()
+        check("nothing is left of the old checks with the laptop", f"{PKG}/.FetchService" not in left, f"{jobs} before; now: {left[:120]}")
+        before = gallery()
+        make_photo("updated.jpg", 1800, 1300, 70)
+        put_on_phone("updated.jpg", folder)
+        choose(["updated.jpg"], api)
+        end = time.time() + 60
+        while not [n for n in gallery() if n not in before] and time.time() < end:
+            if look("^allow$"):  # it asks about messages once more after a fresh install
+                look("^allow$").tap()
+            time.sleep(2)
+        new = arrived(before, 1, 20)
+        check("and a photo is protected", len(new) == 1, new)
+        if new:
+            check_photo("updated.jpg", new[0])
+    finally:
+        helper.proc.kill()
+
+
+# ----------------------------------------------------------------
+
+def part(function, *with_these):
+    """One part of the visit; when it stops, the next one still gets its turn."""
+    print(f"-- {function.__name__.replace('_', ' ')}", flush=True)
+    try:
+        function(*with_these)
+    except Exception as error:
+        traceback.print_exc()
+        check(f"'{function.__name__}' ran to its end", False, error)
+        try:
+            shot("stopped_" + function.__name__)
+            sh("input keyevent 4; input keyevent 3", check=False)
+        except Exception:
+            pass
 
 
 def main():
     WORK.mkdir(parents=True, exist_ok=True)
-    # People's laptops do not come with the body-parts model, and without it two of the three
-    # strengths must be grey. This machine may have it, so it is put aside for the visit.
-    aside = PARTS.with_suffix(".aside")
-    if REAL and PARTS.is_file():
-        PARTS.rename(aside)
-    try:
-        run()
-    except Exception as error:
-        traceback.print_exc()
-        check("the visit ran to its end", False, error)
-        try:
-            shot("stopped_here")
-            (OUT / "phone_log.txt").write_text(adb("logcat", "-d", check=False, timeout=120)[-400000:], encoding="utf-8")
-        except Exception:
-            pass
-    finally:
-        if aside.is_file():
-            aside.rename(PARTS)
+    api = int(sh("getprop ro.build.version.sdk"))
+    folder = "Pictures" if api >= 33 else "Download"  # the bare Android 10 to 12 phones list only "Recent" and "Downloads"
+    print(f"virtual phone: Android {sh('getprop ro.build.version.release').strip()} (API {api}), {sh('wm size').strip()}", flush=True)
+    for setting in ("global window_animation_scale 0", "global transition_animation_scale 0",
+                    "global animator_duration_scale 0", "global hide_error_dialogs 1"):
+        sh(f"settings put {setting}", check=False)
+    sh("svc power stayon true; settings put system screen_off_timeout 1800000", check=False)
+    sh("input keyevent 82; wm dismiss-keyguard", check=False)
+    adb("logcat", "-c", check=False)
+    adb("logcat", "-G", "8M", check=False)
+    check("the app installs", "Success" in adb("install", "-r", str(APK), timeout=300))
+    part(first_look, api)
+    part(one_photo, api, folder)
+    part(many_photos, api, folder)
+    part(odd_photos, api, folder)
+    part(strength, api, folder)
+    part(by_itself, api)
+    part(buttons, api)
+    part(never_crashed, "the app never crashed", "phone_log.txt")
+    part(after_restart, api)
+    part(never_crashed, "nor did it after the restart", "phone_log_restart.txt")
+    if BEFORE:
+        part(update, api, folder)
+        part(never_crashed, "nor after the update", "phone_log_update.txt")
     good = sum(c["ok"] for c in checks)
     (OUT / "results.json").write_text(json.dumps(checks, indent=1), encoding="utf-8")
     print(f"\n{good} of {len(checks)} checks passed")
-    sys.exit(0 if good == len(checks) else 1)
+    return 0 if good == len(checks) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

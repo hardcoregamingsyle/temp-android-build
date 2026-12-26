@@ -3,92 +3,66 @@ package local.cloak;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.job.JobScheduler;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
-import android.content.Context;
+import android.content.ComponentName;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.Parcelable;
 import android.provider.MediaStore;
-import android.text.InputType;
+import android.provider.Settings;
+import android.util.Size;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.EditText;
+import android.widget.CompoundButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.RadioGroup;
+import android.widget.Switch;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import org.json.JSONObject;
-
-import java.io.IOException;
-import java.net.InetSocketAddress;
+import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int PICK = 1;
     private static final int ASK_NOTIFY = 2;
-    private static final long REFRESH_MS = 15000;
-    private static final int MOST_WAITING = 20; // the laptop's limit
+    private static final int ASK_GALLERY = 3;
+    private static final int MOST_AT_ONCE = 500; // more names than this do not fit in one message
 
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final ExecutorService LIST_WORKER = Executors.newSingleThreadExecutor();
-    private static boolean polling; // main thread only
+    private final ExecutorService painter = Executors.newSingleThreadExecutor();
+    private final Map<String, Bitmap> small = new HashMap<String, Bitmap>();
+    private final Set<String> gone = new HashSet<String>(); // no longer in the gallery
 
     private Prefs prefs;
-    private boolean mainScreen;
-    private boolean visible;
-    private int seenSent;
-
-    private final Runnable tick = new Runnable() {
-        @Override
-        public void run() {
-            poll();
-            MAIN.postDelayed(this, REFRESH_MS);
-        }
-    };
+    private String shown = ""; // the list as it is on the screen
 
     private final Runnable redraw = new Runnable() {
         @Override
         public void run() {
-            if (!alive()) {
-                return;
+            if (!isFinishing() && !isDestroyed()) {
+                render();
             }
-            if (!mainScreen && prefs.paired()) {
-                showMain(); // connected by the screen before this one
-                Outbox.sendAll(getApplicationContext());
-                poll();
-            }
-            render();
-            if (Outbox.sentCount() != seenSent) {
-                seenSent = Outbox.sentCount();
-                poll();
-            }
-        }
-    };
-
-    // Called from any thread.
-    private final Runnable onChange = new Runnable() {
-        @Override
-        public void run() {
-            MAIN.removeCallbacks(redraw);
-            MAIN.post(redraw);
         }
     };
 
@@ -96,14 +70,13 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = new Prefs(this);
-        seenSent = Outbox.sentCount();
-        Background.createChannel(this);
-        if (prefs.paired()) {
-            showMain();
-        } else {
-            showConnect();
+        if (prefs.forgetLaptop()) {
+            leaveLaptop();
         }
-        Outbox.tidy(this); // before any new photo is prepared
+        setContentView(R.layout.activity_main);
+        fitScreen(findViewById(R.id.root));
+        buttons();
+        NewPhotos.resume(this);
         boolean old = (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
         if (state == null && !old) {
             takeShared(getIntent());
@@ -120,117 +93,247 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        visible = true;
-        Outbox.setListener(onChange);
-        if (prefs.paired()) {
-            if (!mainScreen) {
-                showMain(); // connected while this screen was being made
-            }
-            // A send cut off while the app was away is tried again.
-            Outbox.sendAll(getApplicationContext());
-        }
-        MAIN.removeCallbacks(tick);
-        MAIN.post(tick);
+        WorkService.setListener(redraw);
+        gone.clear();
+        shown = "";
         render();
     }
 
     @Override
     protected void onStop() {
-        visible = false;
-        MAIN.removeCallbacks(tick);
-        MAIN.removeCallbacks(redraw);
-        Outbox.clearListener(onChange);
+        WorkService.setListener(null);
         super.onStop();
     }
 
-    private boolean alive() {
-        return !isFinishing() && !isDestroyed();
+    @Override
+    protected void onDestroy() {
+        painter.shutdown();
+        super.onDestroy();
     }
 
-    // ---- screens ----
-
-    private void showConnect() {
-        mainScreen = false;
-        setContentView(R.layout.activity_connect);
-        fitScreen(findViewById(R.id.root));
-        findViewById(R.id.connect).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                connect();
+    /** Version 0.2 sent photos to a laptop: its checks and its unsent copies go. */
+    private void leaveLaptop() {
+        getSystemService(JobScheduler.class).cancel(1);
+        File[] unsent = new File(getCacheDir(), "outbox").listFiles();
+        if (unsent != null) {
+            for (File file : unsent) {
+                file.delete();
             }
-        });
+        }
     }
 
-    private void showMain() {
-        mainScreen = true;
-        setContentView(R.layout.activity_main);
-        fitScreen(findViewById(R.id.root));
-        Background.start(getApplicationContext());
+    // ---- the screen ----
 
-        RadioGroup levels = findViewById(R.id.levels);
-        levels.check(levelButton(prefs.level()));
-        levels.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(RadioGroup group, int id) {
-                if (id == R.id.level_clean) {
-                    prefs.setLevel("clean");
-                } else if (id == R.id.level_strong) {
-                    prefs.setLevel("strong");
-                } else {
-                    prefs.setLevel("balanced");
-                }
-            }
-        });
+    private void buttons() {
         findViewById(R.id.pick).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 pickPhotos();
             }
         });
-        findViewById(R.id.change).setOnClickListener(new View.OnClickListener() {
+        findViewById(R.id.share_new).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                confirmChange();
+                share(WorkService.made());
             }
         });
-        showAddress();
-        render();
+        RadioGroup strengths = findViewById(R.id.strengths);
+        String strength = prefs.strength();
+        strengths.check("gentle".equals(strength) ? R.id.gentle
+                : "strong".equals(strength) ? R.id.strong : R.id.normal);
+        strengths.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(RadioGroup group, int id) {
+                prefs.setStrength(id == R.id.gentle ? "gentle"
+                        : id == R.id.strong ? "strong" : "normal");
+            }
+        });
+        Switch byItself = findViewById(R.id.by_itself);
+        byItself.setChecked(NewPhotos.on(this));
+        byItself.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton button, boolean on) {
+                if (on == NewPhotos.on(MainActivity.this)) {
+                    return;
+                }
+                if (!on) {
+                    NewPhotos.turnOff(MainActivity.this);
+                } else if (NewPhotos.allowed(MainActivity.this)) {
+                    turnOn();
+                } else if (Build.VERSION.SDK_INT >= 34) {
+                    requestPermissions(new String[] {NewPhotos.permission(),
+                            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}, ASK_GALLERY);
+                } else {
+                    requestPermissions(new String[] {NewPhotos.permission()}, ASK_GALLERY);
+                }
+            }
+        });
     }
 
-    private static int levelButton(String level) {
-        return "clean".equals(level) ? R.id.level_clean
-                : "strong".equals(level) ? R.id.level_strong : R.id.level_balanced;
+    private void turnOn() {
+        NewPhotos.turnOn(this);
+        askForMessages();
     }
 
-    /** Greys out the strengths this laptop cannot do, and moves the pick off them. */
-    private void showLevels() {
-        boolean all = true;
-        for (String level : Words.LEVELS) {
-            boolean can = prefs.offers(level);
-            findViewById(levelButton(level)).setEnabled(can);
-            all = all && can;
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] answers) {
+        super.onRequestPermissionsResult(request, names, answers);
+        if (request != ASK_GALLERY) {
+            return;
         }
-        String usable = prefs.usableLevel();
-        if (!usable.equals(prefs.level())) {
-            // Checking the button also saves the pick.
-            ((RadioGroup) findViewById(R.id.levels)).check(levelButton(usable));
+        if (NewPhotos.allowed(this)) {
+            turnOn();
+            return;
         }
-        findViewById(R.id.levels_note).setVisibility(all ? View.GONE : View.VISIBLE);
+        ((Switch) findViewById(R.id.by_itself)).setChecked(false);
+        new AlertDialog.Builder(this)
+                .setMessage("Cloak has to see your photos for this. "
+                        + "In the settings, open Permissions, then Photos, and choose Always allow all.")
+                .setPositiveButton("Settings", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", getPackageName(), null)));
+                    }
+                })
+                .setNegativeButton("Not now", null)
+                .show();
     }
 
-    private void showAddress() {
-        TextView laptop = findViewById(R.id.laptop);
-        laptop.setText("Laptop: " + prefs.host() + ":" + prefs.port());
+    private void render() {
+        boolean busy = WorkService.busy();
+        StringBuilder status = new StringBuilder();
+        if (busy) {
+            status.append(Words.progress(WorkService.over(), WorkService.all()));
+        }
+        if (WorkService.problem().length() > 0) {
+            status.append(status.length() > 0 ? "\n" : "").append(WorkService.problem());
+        }
+        TextView line = findViewById(R.id.status);
+        line.setText(status);
+        line.setVisibility(status.length() == 0 ? View.GONE : View.VISIBLE);
+        ProgressBar bar = findViewById(R.id.bar);
+        bar.setVisibility(busy ? View.VISIBLE : View.GONE);
+        bar.setMax(Math.max(1, WorkService.all()));
+        bar.setProgress(WorkService.over());
+
+        int fresh = WorkService.made().size();
+        Button shareNew = findViewById(R.id.share_new);
+        shareNew.setVisibility(busy || fresh == 0 ? View.GONE : View.VISIBLE);
+        shareNew.setText("Share the " + (fresh == 1 ? "protected photo" : fresh + " protected photos"));
+
+        List<Prefs.Made> made = new ArrayList<Prefs.Made>();
+        StringBuilder now = new StringBuilder();
+        for (Prefs.Made one : prefs.made()) {
+            if (!gone.contains(one.uri)) {
+                made.add(one);
+                now.append(one.uri).append('\n');
+            }
+        }
+        findViewById(R.id.empty).setVisibility(made.isEmpty() ? View.VISIBLE : View.GONE);
+        if (now.toString().equals(shown)) {
+            return;
+        }
+        shown = now.toString();
+        LinearLayout list = findViewById(R.id.photos);
+        list.removeAllViews();
+        for (Prefs.Made one : made) {
+            list.addView(row(one, list));
+        }
     }
 
-    /** Keeps the content clear of the system bars and the keyboard. */
+    private View row(final Prefs.Made one, LinearLayout list) {
+        View view = getLayoutInflater().inflate(R.layout.item_photo, list, false);
+        final Uri uri = Uri.parse(one.uri);
+        ((TextView) view.findViewById(R.id.title)).setText(Words.when(one.created));
+        view.findViewById(R.id.look).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                look(uri);
+            }
+        });
+        view.findViewById(R.id.share).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                share(Collections.singletonList(uri));
+            }
+        });
+        final ImageView picture = view.findViewById(R.id.picture);
+        Bitmap ready = small.get(one.uri);
+        if (ready != null) {
+            picture.setImageBitmap(ready);
+        } else {
+            painter.execute(new Runnable() {
+                @Override
+                public void run() {
+                    Bitmap loaded = null;
+                    try {
+                        loaded = getContentResolver().loadThumbnail(uri, new Size(192, 192), null);
+                    } catch (Exception ignored) {
+                        // Deleted from the gallery, most likely.
+                    }
+                    final Bitmap found = loaded;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (found == null) {
+                                gone.add(one.uri);
+                                redraw.run();
+                            } else {
+                                small.put(one.uri, found);
+                                picture.setImageBitmap(found);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        return view;
+    }
+
+    private void look(Uri uri) {
+        Intent view = new Intent(Intent.ACTION_VIEW);
+        view.setDataAndType(uri, "image/*");
+        view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(view);
+        } catch (ActivityNotFoundException e) {
+            message("Open your gallery and look in " + Photos.FOLDER + ".");
+        }
+    }
+
+    private void share(List<Uri> photos) {
+        if (photos.isEmpty()) {
+            return;
+        }
+        Intent send = new Intent(photos.size() == 1 ? Intent.ACTION_SEND
+                : Intent.ACTION_SEND_MULTIPLE);
+        send.setType("image/jpeg");
+        ClipData clip = ClipData.newRawUri("photos", photos.get(0));
+        for (int i = 1; i < photos.size(); i++) {
+            clip.addItem(new ClipData.Item(photos.get(i)));
+        }
+        if (photos.size() == 1) {
+            send.putExtra(Intent.EXTRA_STREAM, photos.get(0));
+        } else {
+            send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, new ArrayList<Uri>(photos));
+        }
+        send.setClipData(clip);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent chooser = Intent.createChooser(send, null);
+        chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                new ComponentName[] {new ComponentName(this, MainActivity.class)});
+        startActivity(chooser);
+    }
+
+    /** Keeps the content clear of the system bars. */
     private void fitScreen(View root) {
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 if (Build.VERSION.SDK_INT >= 30) {
                     Insets i = insets.getInsets(WindowInsets.Type.systemBars()
-                            | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                            | WindowInsets.Type.displayCutout());
                     v.setPadding(i.left, i.top, i.right, i.bottom);
                 } else {
                     v.setPadding(insets.getSystemWindowInsetLeft(),
@@ -261,249 +364,6 @@ public class MainActivity extends Activity {
                 bars.setSystemBarsAppearance(night ? 0 : light, light);
             }
         }
-    }
-
-    // ---- connecting ----
-
-    private void connectStatus(String text, boolean busy) {
-        if (mainScreen) {
-            return;
-        }
-        ((TextView) findViewById(R.id.status)).setText(text);
-        findViewById(R.id.connect).setEnabled(!busy);
-    }
-
-    /** The typed address and port (not looked up yet), or null when it makes no sense. */
-    private static InetSocketAddress parseAddress(String typed) {
-        String address = typed.trim();
-        if (address.startsWith("https://")) {
-            address = address.substring(8);
-        }
-        while (address.endsWith("/")) {
-            address = address.substring(0, address.length() - 1);
-        }
-        int port = 8443;
-        int colon = address.indexOf(':');
-        if (colon >= 0) {
-            try {
-                port = Integer.parseInt(address.substring(colon + 1));
-            } catch (NumberFormatException e) {
-                port = -1;
-            }
-            address = address.substring(0, colon);
-        }
-        if (!address.matches("[A-Za-z0-9.\\-]+") || port < 1 || port > 65535) {
-            return null;
-        }
-        return InetSocketAddress.createUnresolved(address, port);
-    }
-
-    private void connect() {
-        InetSocketAddress typed = parseAddress(
-                ((EditText) findViewById(R.id.address)).getText().toString());
-        final String code = ((EditText) findViewById(R.id.code)).getText().toString().trim();
-        if (typed == null) {
-            connectStatus("Type the address just as your laptop shows it.", false);
-            return;
-        }
-        if (!code.matches("[0-9]{6}")) {
-            connectStatus("The code has 6 digits.", false);
-            return;
-        }
-        final String host = typed.getHostString();
-        final int finalPort = typed.getPort();
-        connectStatus("Looking for your laptop...", true);
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final String pin = Net.fetchPin(host, finalPort);
-                    MAIN.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            askSame(host, finalPort, pin, code);
-                        }
-                    });
-                } catch (Exception e) {
-                    final String words = PlainException.words(e);
-                    MAIN.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (alive()) {
-                                connectStatus(words, false);
-                            }
-                        }
-                    });
-                }
-            }
-        }).start();
-    }
-
-    private void askSame(final String host, final int port, final String pin, final String code) {
-        if (!alive() || mainScreen) {
-            return;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Check your laptop")
-                .setMessage(Words.fingerprint(pin)
-                        + "\n\nYour laptop shows the same four groups? Then tap Yes.")
-                .setCancelable(false)
-                .setPositiveButton("Yes", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        pair(host, port, pin, code);
-                    }
-                })
-                .setNegativeButton("No", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        connectStatus("Not connected. Check the address and try again.", false);
-                    }
-                })
-                .show();
-    }
-
-    private void pair(final String host, final int port, final String pin, final String code) {
-        connectStatus("Connecting...", true);
-        final Context app = getApplicationContext();
-        String name = (Build.MANUFACTURER + " " + Build.MODEL).trim();
-        final String device = name.length() > 60 ? name.substring(0, 60) : name;
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String problem = null;
-                try {
-                    String token = new Net(host, port, pin, null).pair(code, device);
-                    Prefs paired = new Prefs(app);
-                    paired.savePairing(host, port, pin, token);
-                    try {
-                        // Before the first photo is sent, so none goes at a strength it refuses.
-                        paired.setOffered(Saver.levels(Net.from(paired)));
-                    } catch (IOException ignored) {
-                        // Connected all the same; it is asked again with the photo list.
-                    }
-                } catch (Exception e) {
-                    problem = PlainException.words(e);
-                }
-                final String words = problem;
-                MAIN.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!alive()) {
-                            Outbox.changed(); // the screen was made anew meanwhile: tell the new one
-                            return;
-                        }
-                        if (words != null) {
-                            connectStatus(words, false);
-                        } else {
-                            showMain();
-                            Outbox.sendAll(app);
-                            poll();
-                        }
-                    }
-                });
-            }
-        }).start();
-    }
-
-    private void confirmChange() {
-        new AlertDialog.Builder(this)
-                .setTitle("Change laptop?")
-                .setMessage("This phone will forget the laptop. "
-                        + "Photos still being worked on there will not come back to this phone. "
-                        + "Photos not sent yet will be removed.\n\n"
-                        + "Same laptop with a new address? Tap New address. Nothing is lost.")
-                .setNeutralButton("New address", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        askAddress();
-                    }
-                })
-                .setPositiveButton("Change laptop", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        Background.stop(getApplicationContext());
-                        Saver.forget(prefs);
-                        Outbox.forget(getApplicationContext());
-                        showConnect();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    // ---- same laptop, new address ----
-
-    private void askAddress() {
-        final EditText field = new EditText(this);
-        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        field.setText(prefs.host() + ":" + prefs.port());
-        new AlertDialog.Builder(this)
-                .setTitle("New address")
-                .setMessage("Type the address your laptop shows now.")
-                .setView(field)
-                .setPositiveButton("Use it", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        tryAddress(field.getText().toString());
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void tryAddress(String text) {
-        final InetSocketAddress typed = parseAddress(text);
-        if (typed == null) {
-            message("Type the address just as your laptop shows it.");
-            return;
-        }
-        Toast.makeText(this, "Looking for your laptop...", Toast.LENGTH_LONG).show();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String seen = null;
-                String problem = null;
-                try {
-                    seen = Net.fetchPin(typed.getHostString(), typed.getPort());
-                } catch (Exception e) {
-                    problem = PlainException.words(e);
-                }
-                final String pin = seen;
-                final String words = problem;
-                MAIN.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        useAddress(typed, pin, words);
-                    }
-                });
-            }
-        }).start();
-    }
-
-    /** Saves the new address only if the very same laptop answered there. */
-    private void useAddress(InetSocketAddress to, String pin, String problem) {
-        if (!prefs.paired()) {
-            return;
-        }
-        if (problem == null && !prefs.pin().equals(pin)) {
-            problem = "That is not the laptop you connected to. The address was not changed.";
-        }
-        if (problem == null) {
-            prefs.savePairing(to.getHostString(), to.getPort(), pin, prefs.token());
-            Saver.lastProblem = "";
-        }
-        if (!alive() || !mainScreen) {
-            return;
-        }
-        if (problem != null) {
-            message(problem);
-            return;
-        }
-        showAddress();
-        Outbox.sendAll(getApplicationContext());
-        render();
-        poll();
     }
 
     // ---- photos in ----
@@ -567,15 +427,6 @@ public class MainActivity extends Activity {
                     }
                 }
             }
-        } else {
-            return;
-        }
-        // Another app chose these, so take no more than the laptop lets wait.
-        int room = Math.max(0, MOST_WAITING - Outbox.waiting(this).size() - Outbox.preparing());
-        if (photos.size() > room) {
-            photos = new ArrayList<Uri>(photos.subList(0, room));
-            message("Only " + MOST_WAITING + " photos can wait at once. The rest were not added. "
-                    + "Share them again later.");
         }
         addPhotos(photos);
     }
@@ -591,10 +442,16 @@ public class MainActivity extends Activity {
         if (photos.isEmpty()) {
             return;
         }
-        Outbox.add(this, photos, prefs.level());
-        if (!mainScreen) {
-            connectStatus("Your photos will be sent once you connect.", false);
+        if (photos.size() > MOST_AT_ONCE) {
+            photos = photos.subList(0, MOST_AT_ONCE);
+            message("Only the first " + MOST_AT_ONCE + " photos were taken. Pick the rest again later.");
         }
+        WorkService.start(this, photos, prefs.loudness());
+        askForMessages();
+    }
+
+    /** Asked once: may the app say when photos are ready? */
+    private void askForMessages() {
         if (Build.VERSION.SDK_INT >= 33 && !prefs.askedForNotifications()
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -603,268 +460,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---- the list ----
-
-    private void poll() {
-        if (polling || !visible || !prefs.paired()) {
-            return;
-        }
-        polling = true;
-        final Context app = getApplicationContext();
-        LIST_WORKER.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Saver.sync(app);
-                } finally {
-                    MAIN.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            polling = false;
-                            Outbox.changed();
-                        }
-                    });
-                }
-            }
-        });
-    }
-
-    private static final class Row {
-        String title;
-        String line;
-        int percent = -1; // below zero hides the bar
-        String button; // null hides the button
-        View.OnClickListener click;
-    }
-
-    private void render() {
-        if (Outbox.busy()) {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        } else {
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        }
-        if (!mainScreen) {
-            return;
-        }
-        showLevels();
-        List<Row> rows = new ArrayList<Row>();
-        addWaitingRows(rows);
-        addJobRows(rows);
-        addSavedRows(rows);
-
-        StringBuilder status = new StringBuilder();
-        if (Outbox.busy()) {
-            status.append("Keep Cloak open until your photos are sent.");
-        }
-        int preparing = Outbox.preparing();
-        if (preparing > 0) {
-            addLine(status, "Getting " + preparing
-                    + (preparing == 1 ? " photo ready..." : " photos ready..."));
-        }
-        addLine(status, Outbox.prepareError());
-        addLine(status, Saver.lastProblem);
-        if (status.length() == 0 && rows.isEmpty()) {
-            status.append(getString(R.string.empty));
-        }
-        TextView statusView = findViewById(R.id.status);
-        statusView.setText(status.toString());
-
-        // Old lines are reused, so a button does not vanish under a finger.
-        LinearLayout list = findViewById(R.id.jobs);
-        while (list.getChildCount() > rows.size()) {
-            list.removeViewAt(list.getChildCount() - 1);
-        }
-        while (list.getChildCount() < rows.size()) {
-            list.addView(getLayoutInflater().inflate(R.layout.item_job, list, false));
-        }
-        for (int i = 0; i < rows.size(); i++) {
-            Row row = rows.get(i);
-            View view = list.getChildAt(i);
-            ((TextView) view.findViewById(R.id.title)).setText(row.title);
-            ((TextView) view.findViewById(R.id.line)).setText(row.line);
-            ProgressBar bar = view.findViewById(R.id.bar);
-            bar.setVisibility(row.percent < 0 ? View.GONE : View.VISIBLE);
-            bar.setProgress(Math.max(0, row.percent));
-            Button button = view.findViewById(R.id.action);
-            button.setVisibility(row.button == null ? View.GONE : View.VISIBLE);
-            button.setText(row.button == null ? "" : row.button);
-            button.setOnClickListener(row.click);
-        }
-    }
-
-    private static void addLine(StringBuilder text, String line) {
-        if (line.length() > 0) {
-            if (text.length() > 0) {
-                text.append('\n');
-            }
-            text.append(line);
-        }
-    }
-
-    private void addWaitingRows(List<Row> rows) {
-        for (final String name : Outbox.waiting(this)) {
-            Row row = new Row();
-            row.title = "Photo to send (" + Words.level(Outbox.levelOf(name)) + ")";
-            Integer percent = Outbox.percent(name);
-            if (percent == null) {
-                String error = Outbox.error(name);
-                row.line = error == null ? "Not sent yet." : "Not sent. " + error;
-                row.button = "Try again";
-                row.click = new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        Outbox.again(getApplicationContext(), name);
-                    }
-                };
-            } else if (percent < 0) {
-                row.line = "Waiting to be sent.";
-            } else {
-                row.line = "Sending to your laptop... " + percent + "%";
-                row.percent = percent;
-            }
-            rows.add(row);
-            if (percent == null) {
-                Row remove = new Row();
-                remove.title = "";
-                remove.line = "Do not want to send it?";
-                remove.button = "Remove";
-                remove.click = new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        Outbox.discard(getApplicationContext(), name);
-                    }
-                };
-                rows.add(remove);
-            }
-        }
-    }
-
-    private void addJobRows(List<Row> rows) {
-        for (final Job job : Saver.lastJobs) {
-            Row row = new Row();
-            row.title = Words.title(job.created, job.level);
-            String left = job.etaSeconds >= 0 ? Words.timeLeft(job.etaSeconds) : "";
-            if ("queued".equals(job.state)) {
-                row.line = job.position <= 0 ? "Waiting for its turn."
-                        : "Waiting for its turn. " + job.position
-                        + (job.position == 1 ? " photo" : " photos") + " ahead of it.";
-                addTo(row, left);
-                row.button = "Stop and remove";
-            } else if ("working".equals(job.state)) {
-                row.line = job.message.length() > 0 ? job.message : "Working on it.";
-                addTo(row, left);
-                row.percent = (int) Math.round(Math.max(0, Math.min(1, job.progress)) * 100);
-                row.button = "Stop and remove";
-            } else if ("done".equals(job.state)) {
-                // Stays on the list only when saving failed, so let it be removed.
-                row.line = "Ready. Saving it to your gallery...";
-                row.button = "Remove";
-            } else {
-                row.line = "Did not work. " + job.message;
-                row.button = "Remove";
-            }
-            final boolean failed = "failed".equals(job.state);
-            final boolean done = "done".equals(job.state);
-            row.click = new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (failed) {
-                        remove(job.id);
-                    } else if (done) {
-                        confirmRemove(job.id);
-                    } else {
-                        confirmStop(job.id);
-                    }
-                }
-            };
-            rows.add(row);
-        }
-    }
-
-    private static void addTo(Row row, String left) {
-        if (left.length() > 0) {
-            row.line = row.line + "\n" + left;
-        }
-    }
-
-    private void addSavedRows(List<Row> rows) {
-        for (JSONObject entry : prefs.history()) {
-            Row row = new Row();
-            row.title = Words.title(entry.optLong("created", 0),
-                    entry.optString("level", "balanced"));
-            row.line = "Saved to your gallery";
-            final Uri uri = Uri.parse(entry.optString("uri", ""));
-            row.button = "Look at it";
-            row.click = new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    Intent view = new Intent(Intent.ACTION_VIEW);
-                    view.setDataAndType(uri, "image/*");
-                    view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    try {
-                        startActivity(view);
-                    } catch (ActivityNotFoundException e) {
-                        message("Open your gallery and look in Pictures/Cloak.");
-                    }
-                }
-            };
-            rows.add(row);
-        }
-    }
-
-    private void confirmStop(final String id) {
-        new AlertDialog.Builder(this)
-                .setTitle("Stop this photo?")
-                .setMessage("The work done on it so far will be lost.")
-                .setPositiveButton("Stop it", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        remove(id);
-                    }
-                })
-                .setNegativeButton("Keep going", null)
-                .show();
-    }
-
-    private void confirmRemove(final String id) {
-        new AlertDialog.Builder(this)
-                .setTitle("Remove this photo?")
-                .setMessage("It is not saved on this phone yet. "
-                        + "It will be deleted from the laptop.")
-                .setPositiveButton("Remove it", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        remove(id);
-                    }
-                })
-                .setNegativeButton("Keep it", null)
-                .show();
-    }
-
-    private void remove(final String id) {
-        final Context app = getApplicationContext();
-        LIST_WORKER.execute(new Runnable() {
-            @Override
-            public void run() {
-                String problem = null;
-                try {
-                    Net.from(new Prefs(app)).delete(id);
-                    Saver.sync(app);
-                } catch (Exception e) {
-                    problem = PlainException.words(e);
-                }
-                if (problem != null) {
-                    Saver.lastProblem = problem;
-                }
-                Outbox.changed();
-            }
-        });
-    }
-
     private void message(String text) {
-        if (alive()) {
-            new AlertDialog.Builder(this).setMessage(text)
-                    .setPositiveButton("OK", null).show();
-        }
+        new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK", null).show();
     }
 }

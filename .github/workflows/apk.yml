@@ -1,13 +1,22 @@
 name: apk
 
-# Builds the Android app, runs the helper's tests, and uses the app on virtual phones.
+# Builds the Android app and uses it on virtual phones, the way a person would. Started by hand.
 on:
-  push:
-    paths: ["app/**", "server/**", "test/**", "signed/**", ".github/workflows/apk.yml"]
   workflow_dispatch:
+    inputs:
+      painter_run:
+        description: 'number of a run of "fast" whose painter goes into the app (empty: random numbers, good enough to try the app itself)'
+        default: ''
+      painter:
+        description: 'its name there'
+        default: 'base4'
+      signed:
+        description: '1: test the file signed on the laptop (signed/cloak.apk), and the update from signed/before.apk'
+        default: ''
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: apk
@@ -16,18 +25,52 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: |
+          pip install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95
+      - name: The painter
+        if: inputs.painter_run != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: painter-${{ inputs.painter }}
+          path: made
+          run-id: ${{ inputs.painter_run }}
+          github-token: ${{ github.token }}
+      - name: Its numbers, as the phone reads them
+        run: |
+          mkdir -p app/assets
+          if [ -f made/painter.pt ]; then python engine/tests/painter_export.py made/painter.pt app/assets/painter.bin
+          else python - <<'E'
+          import sys; sys.path[:0] = ["engine", "engine/tests"]
+          import torch, painter_export
+          from cloak import painter
+          torch.manual_seed(5); net = painter.Painter()
+          with torch.no_grad():
+              net.leave.weight.normal_(0, 0.05); net.wall.normal_(0, 1)
+          print("random numbers:", painter_export.write(net, "app/assets/painter.bin"), "bytes")
+          E
+          fi
       - name: Build the app
         run: |
-          export JAVA_HOME="$JAVA_HOME_21_X64" ANDROID_SDK="$ANDROID_HOME"
+          export JAVA_HOME="$JAVA_HOME_21_X64" ANDROID_SDK="$ANDROID_HOME" ANDROID_NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $(grep Revision "$ANDROID_NDK/source.properties")"
           bash app/build.sh
       - name: Say what was built
         run: |
           BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
-          "$BT/aapt2" dump badging app/out/cloak.apk | grep -E "^package|sdkVersion|targetSdk|uses-permission|launchable"
-          ls -l app/out/*.apk
+          "$BT/aapt2" dump badging app/out/cloak.apk | grep -E "^package|sdkVersion|targetSdk|uses-permission|launchable|native-code"
+          ! "$BT/aapt2" dump badging app/out/cloak.apk | grep -q "permission.INTERNET"
+          "$BT/zipalign" -c -P 16 4 app/out/aligned.apk && echo "the C code lies where 16 KB phones want it"
+          for f in app/out/lib/*/libpainter.so; do echo "$f"; readelf -lW "$f" | grep LOAD | awk '{print $NF}' | sort -u; done
+          ls -l app/out/*.apk app/out/lib/*/*.so
       - uses: actions/upload-artifact@v7
         with:
           name: apk
@@ -36,21 +79,10 @@ jobs:
             app/out/aligned.apk
           retention-days: 5
 
-  helper-tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-      - run: pip install --quiet pillow==13.0.0
-      - run: cd server && python -m unittest test_server
-
   phone:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -58,9 +90,10 @@ jobs:
           - { api: "29", kind: default }
           - { api: "34", kind: google_apis }
           - { api: "36", kind: google_apis }
-          - { api: "34", kind: google_apis, real: "1" }  # with the real noise tool behind it
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: apk
@@ -68,28 +101,20 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install --quiet pillow==13.0.0
-      - uses: actions/cache@v6
-        if: matrix.real == '1'
-        id: kept
-        with:
-          path: models
-          key: models-${{ hashFiles('ci/get_models.py') }}
-      - if: matrix.real == '1' && steps.kept.outputs.cache-hit != 'true'
-        run: python3 -I ci/get_models.py models
-      - uses: ./.github/actions/ready
-        if: matrix.real == '1'
+      - run: |
+          pip install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95
       - name: Which app file is tested
         run: |
-          # A file signed on the laptop is the one people install: test exactly that one.
-          if [ -f signed/cloak.apk ]; then
+          if [ "$SIGNED" = "1" ]; then # the one signed on the laptop is the one people install
             cp signed/cloak.apk apk/cloak.apk; echo "the signed file"
-            # the version people have now: does this one install on top of it?
-            if [ -f signed/before.apk ]; then echo "BEFORE=signed/before.apk" >> "$GITHUB_ENV"; fi
+            if [ -f signed/before.apk ]; then echo "BEFORE=signed/before.apk" >> "$GITHUB_ENV"; fi # the version people have now
           else echo "the file built just now"; fi
           BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
           "$BT/apksigner" verify --verbose --print-certs apk/cloak.apk
           sha256sum apk/cloak.apk
+        env:
+          SIGNED: ${{ inputs.signed }}
       - name: Get a virtual phone
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
@@ -100,7 +125,7 @@ jobs:
           IMAGE="system-images;android-${{ matrix.api }};${{ matrix.kind }};x86_64"
           "$TOOLS/sdkmanager" --install emulator platform-tools "$IMAGE" < /dev/null | grep -v -E "^\[|^$" | tail -n 5
           echo no | "$TOOLS/avdmanager" create avd --force -n phone -k "$IMAGE" -d pixel_6
-          printf 'hw.keyboard=yes\nhw.ramSize=4096\ndisk.dataPartition.size=6G\n' >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
+          printf 'hw.keyboard=yes\nhw.ramSize=4096\nhw.cpu.ncore=4\ndisk.dataPartition.size=6G\n' >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - name: Switch it on
         run: |
@@ -115,11 +140,11 @@ jobs:
       - name: Use the app like a person would
         run: python test/phone_test.py apk/cloak.apk seen
         env:
-          REAL_WORKER: ${{ matrix.real }}
+          PYTHONWARNINGS: ignore
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: phone-${{ matrix.api }}${{ matrix.real == '1' && '-real' || '' }}
+          name: phone-${{ matrix.api }}
           path: |
             seen/*.png
             seen/*.txt

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -33,6 +34,23 @@ def write(net, path):
     body = b"".join(state[n].detach().numpy().astype("<f2").tobytes() for n in names)
     Path(path).write_bytes(head + body)
     return len(head) + len(body)
+
+
+def read(data):
+    """The painter back from the bytes of such a file (the phone test takes them out of the app)."""
+    head = np.frombuffer(data[4:32], "<i4")
+    if data[:4] != b"CLK3":
+        raise ValueError("this is no painter file")
+    net = painter.Painter(int(head[0]), tuple(int(n) for n in head[2:6]), int(head[1]))
+    state, at = net.state_dict(), 32
+    for name in order(net):
+        n = state[name].numel()
+        state[name] = torch.from_numpy(np.frombuffer(data, "<f2", n, at).astype(np.float32)).reshape(state[name].shape)
+        at += 2 * n
+    if at != len(data):
+        raise ValueError("the painter file has another length than it says")
+    net.load_state_dict(state)
+    return net
 
 
 if __name__ == "__main__":

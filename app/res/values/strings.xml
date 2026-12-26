@@ -1,21 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cloak</string>
-    <string name="connect_title">Connect to your laptop</string>
-    <string name="connect_help">Start Cloak on your laptop. It shows an address and a 6-digit code. Type them here.</string>
-    <string name="address_label">Address (like 192.168.1.23:8443)</string>
-    <string name="code_label">6-digit code</string>
-    <string name="connect_button">Connect</string>
-    <string name="help_wifi">The laptop must be on, awake and on the same Wi-Fi.</string>
     <string name="pick">Pick photos</string>
     <string name="strength">How strong?</string>
-    <string name="level_clean">Cleanest: face and skin untouched, protects least</string>
-    <string name="level_balanced">Balanced: natural face, protects much less than Strongest</string>
-    <string name="level_strong">Strongest: protects best, marks show on face and skin</string>
+    <string name="gentle">Gentle: hardly to be seen, protects least</string>
+    <string name="normal">Normal</string>
+    <string name="strong">Strong: protects best, marks can be seen</string>
     <string name="truth">It makes sticker cut-outs of you fail often, not always. It does not stop deepfakes.</string>
-    <string name="levels_note">Your laptop cannot do the grey ones yet.</string>
-    <string name="photos_title">Your photos</string>
-    <string name="empty">Nothing here yet. Tap Pick photos. Each photo takes several hours.</string>
-    <string name="change">Change laptop or address</string>
-    <string name="channel_name">Photos ready</string>
+    <string name="by_itself">Protect every new camera photo by itself</string>
+    <string name="by_itself_help">Each new photo you take gets a protected copy. Your own photo stays as it is.</string>
+    <string name="photos_title">Protected photos</string>
+    <string name="empty">Nothing here yet. Tap Pick photos, or use Share in your gallery. Copies are saved in Pictures/Cloak.</string>
+    <string name="look">Look</string>
+    <string name="share">Share</string>
+    <string name="channel_work">Working on photos</string>
+    <string name="channel_ready">Photos ready</string>
 </resources>
