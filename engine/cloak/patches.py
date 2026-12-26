@@ -36,12 +36,9 @@ class Dice:
 
 def lay(rows, across, kinds, seed):
     """.which: the patch of every cell (rows x across); .kind, .down, .over: of every patch its texture and its shifts in cells.
-    With one texture the whole photo is one patch, and the shift is the only secret: then photos cannot be laid over each other
-    to find the noise they have in common."""
+    With one texture the patches differ in their shifts alone. That is no less strong, and neither can photos be laid over each other,
+    nor one photo be folded up tile by tile, to find the noise that repeats."""
     dice = Dice(seed)
-    if kinds == 1:
-        down, over = dice.below(SHIFTS), dice.below(SHIFTS)
-        return SimpleNamespace(which=np.zeros((rows, across), np.int64), kind=np.zeros(1, np.int64), down=np.array([down]), over=np.array([over]), pitch=0)
     pitch = SMALL + dice.below(SPREAD)
     ny, nx = rows // pitch + 3, across // pitch + 3
     kind, down, over = np.zeros((ny, nx), np.int64), np.zeros((ny, nx), np.int64), np.zeros((ny, nx), np.int64)

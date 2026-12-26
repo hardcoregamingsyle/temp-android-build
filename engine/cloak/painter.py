@@ -7,7 +7,7 @@ A photo then costs one pass through it: no AI is asked, none has to be on the de
 
 The noise is held by the same rule as before: every pixel has an allowance, small where the
 photo is smooth and larger where its own detail hides a change (allowance()). A painter with several
-textures lays them out in fake patches, anew for every photo; with one texture that is only shifted (patches.py). Everything here is
+textures lays them out in fake patches, anew for every photo; with one texture the patches differ in their shifts (patches.py). Everything here is
 made of plain operations, so the whole of it can be exported and run on a phone.
 """
 from __future__ import annotations
@@ -145,7 +145,7 @@ def drawn(net, photo, room, plan=None):
     """The noise for a photo of any size up to CANVAS: (noise in 0..1 units, the network's raw answer)."""
     h, w = photo.shape[-2:]
     spare = (0, -w % UNIT, 0, -h % UNIT)
-    raw = net(F.pad(photo, spare, mode="replicate"), F.pad(room, spare, mode="replicate"), plan)[..., :h, :w]
+    raw = net(F.pad(photo, spare, mode="replicate"), F.pad(room, spare, mode="replicate"), plan)[..., :h, :w].float()
     noise = Held.apply(raw)
     noise = (1.0 - CHROMA) * luma(noise) + CHROMA * noise
     return noise * room, raw

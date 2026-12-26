@@ -253,13 +253,6 @@ static void drop_layout(layout *l) { free(l->all); free(l->bend[0]); free(l->ben
 
 /* rows x across: the photo in cells of 4 x 4 pixels; returns 0 when the memory was not enough */
 static int lay(team *t, layout *l, int rows, int across, int kinds, uint64_t seed) {
-    if (kinds == 1) { /* one texture: the whole photo is one patch, only shifted */
-        *l = (layout){.rows = rows, .across = across, .count = 1, .all = calloc(1, sizeof(patch)), .which = calloc((size_t)rows * across, sizeof(uint16_t))};
-        if (!l->all || !l->which) { drop_layout(l); return 0; }
-        l->all->down = below(&seed, SHIFTS);
-        l->all->over = below(&seed, SHIFTS);
-        return 1;
-    }
     int pitch = SMALL + below(&seed, SPREAD), ny = rows / pitch + 3, nx = across / pitch + 3, edge = pitch / 10, lines = rows / LOOSE + 2;
     *l = (layout){.rows = rows, .across = across, .count = ny * nx, .bends = across / LOOSE + 2, .push = FINE * pitch * 3 / 10};
     l->all = calloc((size_t)l->count, sizeof(patch));

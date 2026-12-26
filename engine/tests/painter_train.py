@@ -456,6 +456,28 @@ def quicker(eyes, photos, rng):
     return chosen
 
 
+def quicker_painter(net, photos):
+    """Is the painter itself quicker in half precision here, and learns the same? (it is most of what a step takes)"""
+    if net.only_skin:
+        return False
+    photo = painter.working_copy(photos.next()[1])
+    room, plan, ways, times = painter.allowance(photo), painter.new_plan(net, photo, 1), [], []
+    pull = torch.randn(photo.shape, generator=torch.Generator().manual_seed(2))
+    for fast in (False, True, False, True):
+        began = time.time()
+        net.zero_grad()
+        with torch.autocast("cpu", torch.bfloat16, enabled=fast):
+            noise, _ = painter.drawn(net, photo, room, plan)
+        noise.backward(pull)
+        ways.append(torch.cat([p.grad.flatten() / (p.grad.norm() + 1e-20) for p in net.parameters() if p.grad is not None]))
+        times.append(time.time() - began)
+    net.zero_grad()
+    alike = float(F.cosine_similarity(ways[2], ways[3], dim=0))
+    use = alike > 0.95 and times[3] < 0.85 * times[2]
+    print(f"    the painter: {times[2]:.1f} s there and back, in half precision {times[3]:.1f} s, the same wish {alike:.3f}{' -> half' if use else ''}", flush=True)
+    return use
+
+
 def main():
     folder, out, how = Path(sys.argv[1]), Path(sys.argv[2]), settings(sys.argv[3:])
     out.mkdir(parents=True, exist_ok=True)
@@ -482,6 +504,7 @@ def main():
     practised = sorted({*cutters, *finders, *(r.name for r in readers), *met_before(how)})
     print(f"worker {how['worker']}: {len(photos.names)} photos, {len(cutters)} cut-out AIs, {len(finders)} finders, {len(readers)} readers, painter of {sum(p.numel() for p in net.parameters()) / 1e6:.1f} M numbers", flush=True)
     fast = quicker(eyes + readers, photos, rng) if how["half"] == "auto" else set()
+    half = how["half"] == "auto" and bool(fast) and quicker_painter(net, photos)
     rest = [p for name, p in net.named_parameters() if name not in ("wall", "skin")]
     groups = [] if how["only_skin"] else [{"params": rest, "pace": 1.0}, {"params": [net.wall], "pace": how["wall_lr"]}]
     groups += [] if net.skin is None else [{"params": [net.skin], "pace": how["skin_lr"], "weight_decay": 0.0}]
@@ -509,7 +532,8 @@ def main():
             cells = torch.from_numpy(plan.which + 1).float()[None, None]
             patch = F.interpolate(cells, scale_factor=painter.CELL, mode="nearest")[..., : photo.shape[-2], : photo.shape[-1]]
             one, everybody = torch.cat((one, patch), 1), torch.cat((everybody, patch), 1)
-        noise, raw = painter.drawn(net, photo, room, plan)
+        with torch.autocast("cpu", torch.bfloat16, enabled=half):
+            noise, raw = painter.drawn(net, photo, room, plan)
         now = (photo + noise).detach().clamp(0, 1).requires_grad_(True)
         pull, votes = torch.zeros_like(now), 0
         for _ in range(how["looks"]):
@@ -555,7 +579,9 @@ def main():
             groups = [np.mean([v for e in g for v in seen.get(e.name, [])] or [np.nan]) for g in (eyes[: len(cutters)], eyes[len(cutters) :])]
             asked = ", ".join(f"{np.mean(parts[k]):.2f} ({n})" for k, n in ((True, "cut-outs"), (False, "finders"), (None, "readers")) if k in parts)
             full = 100 * float((raw.detach().abs() > 2).float().mean())
-            print(f"{time.time() - began:6.0f}s step {step}: {full:.0f} in 100 at the limit, still found {100 * groups[0]:.0f} (cut-outs) {100 * groups[1]:.0f} (finders) in 100, noise {np.mean(log[-5:]):.1f} dB, {(time.time() - said) / how['say']:.1f} s a step, to bring down {asked}", flush=True)
+            cells = F.pixel_unshuffle(raw.detach()[..., : raw.shape[-2] // 4 * 4, : raw.shape[-1] // 4 * 4], 4)
+            stripes = 100 * float(cells.mean((2, 3)).pow(2).mean() / cells.pow(2).mean())  # the same in every 4 x 4 cell
+            print(f"{time.time() - began:6.0f}s step {step}: {full:.0f} in 100 at the limit, {stripes:.0f} stripes, still found {100 * groups[0]:.0f} (cut-outs) {100 * groups[1]:.0f} (finders) in 100, noise {np.mean(log[-5:]):.1f} dB, {(time.time() - said) / how['say']:.1f} s a step, to bring down {asked}", flush=True)
             seen, said, parts = {}, time.time(), {}
         if check and time.time() - checked > how["check"]:
             check.say(net)
