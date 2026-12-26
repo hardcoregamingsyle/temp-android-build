@@ -277,6 +277,7 @@ class RealSam(Segmenter):
     centred = 0.0  # so much of the goal for the inner picture is about what tells the photo's places apart (drowned())
     tell = 1.0  # with fake patches: the weight of "the textures are to be told apart" (patched())
     scraps = False  # without fake patches: the best answer to a click is a small scrap round it, instead of anything without you, nothing included
+    decoy = decoyall = 0.0  # how much it counts that a tap (decoyall: any question) gets a piece well away from you instead of nothing
     face_goal = "hide"  # what a face-aimed answer must be: "hide" = without the face; "spoil" = without the face OR half not-you (see hide_terms)
     decay = 1.0  # share of the noise's effect at an early layer that the rest of the model is shown
     skip = 1.0  # share of the pull that is passed back through each side branch
@@ -506,7 +507,11 @@ class RealSam(Segmenter):
                 scrap = self._scrap(points, box, scene, rng, scene.real)
                 each.append(sum(self.scrap_terms(m, *scrap, scene) for m in answers) / len(answers))
                 continue
-            each.append(sum(self.hide_terms(m, scene.fake, scene, want_other=False) for m in answers) / len(answers))
+            term = sum(self.hide_terms(m, scene.fake, scene, want_other=False) for m in answers) / len(answers)
+            weight = self.decoyall or (self.decoy if box is None and len(points) == 1 else 0.0)
+            if weight:
+                term = term + weight * sum(self.show_elsewhere(m, scene) for m in answers) / len(answers)
+            each.append(term)
         each = torch.stack(each)
         pointed = 0.5 * each.mean() + 0.5 * each.max()
         facing, face_asked = x.new_zeros(()), False
@@ -569,6 +574,17 @@ class RealSam(Segmenter):
         self._seen = None
         carrier = (on_photo.detach() * x).sum()
         return carrier - carrier.detach() + value
+
+    def show_elsewhere(self, logits, scene):
+        """0 once a few pixels well away from you read clearly "yes": whoever asks then gets a piece that is not you, and
+        has no reason to take the whole photo."""
+        size = logits.shape[-2:]
+        real, valid = _fit(scene.real, size), _fit(scene.valid, size)
+        far = self._far_from_you(scene, real, valid, size)
+        if int(far.sum()) <= 0.01 * float(valid.sum()):
+            return logits.new_zeros(())
+        count = min(int(far.sum()), max(1, int(0.03 * float(valid.sum()))))
+        return F.relu(2.0 - torch.topk(logits[far], count).values.mean())
 
     def _scrap(self, points, box, scene, rng, who):
         """The best answer to a question: (what should be in it, what may be in it), each 1 x 1 x h x w. An empty answer

@@ -11,6 +11,7 @@ pixels. Both keep to what survives when an app makes the photo smaller and saves
 a cut-out AI is shown all of the photo at half the size, not a piece of it. The AIs take turns in the order given.
 asked: the share of looks at which an AI is also asked for the person (clicks, a tap, boxes), and must leave them out of its
 answers. scraps: it should answer with a small scrap then, not with nothing: an app that gets nothing takes the whole photo.
+decoy: how much it counts that a tap gets a piece well away from the person, not nothing (decoyall: every question does).
 fdrown: how much a finder's inner picture counts (-1: as much as a cut-out AI's); with 0 it no longer pulls once it has lost
 the people. again: every AI sees a view so many times in a row (its reading without noise is needed only once).
 hard: from the third round on they no longer take turns: who still finds more of the person is asked more often. fit: wide
@@ -46,7 +47,7 @@ class Spot:
     ready = {}  # the AIs, shared by all recipes
 
     def __init__(self, words):
-        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1, wide=0.0, scraps=0, fdrown=-1.0, again=1, hard=0, fit=0, loud=1.0)
+        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1, wide=0.0, scraps=0, decoy=0.0, decoyall=0.0, fdrown=-1.0, again=1, hard=0, fit=0, loud=1.0)
         for word in words.split(";"):
             k, v = word.split("=", 1)
             self.how[k] = type(self.how[k])(v)
@@ -90,6 +91,7 @@ class Spot:
             sam.feature_weight, sam.asked, sam.centred, sam.common = self.how["drown"], self.how["asked"], self.how["centred"], None
             sam.tricks(self.how["decay"], self.how["skip"])
             sam.scraps = bool(self.how["scraps"])
+            sam.decoy, sam.decoyall = self.how["decoy"], self.how["decoyall"]
             Spot.ready[n].wide = self.how["wide"]
             if n == "mobilesam":
                 self._deep(sam, [int(i) for i in (self.how["deep"] or "4").split("+")])

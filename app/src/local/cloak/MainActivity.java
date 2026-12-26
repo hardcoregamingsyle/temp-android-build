@@ -77,6 +77,9 @@ public class MainActivity extends Activity {
             leaveLaptop();
         }
         setContentView(R.layout.activity_main);
+        if (Painter.little(this)) {
+            findViewById(R.id.little).setVisibility(View.VISIBLE);
+        }
         fitScreen(findViewById(R.id.root));
         buttons();
         NewPhotos.resume(this);

@@ -96,6 +96,15 @@
             android:text="@string/truth"
             android:textSize="15sp" />
 
+        <TextView
+            android:id="@+id/little"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/little"
+            android:textSize="15sp"
+            android:visibility="gone" />
+
         <Button
             android:id="@+id/safer"
             style="?android:attr/borderlessButtonStyle"

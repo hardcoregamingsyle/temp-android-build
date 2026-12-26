@@ -8,6 +8,7 @@
     <string name="normal">Normal</string>
     <string name="strong">Strong: looks like Normal, protects best, takes four times as long</string>
     <string name="truth">It makes sticker cut-outs of you fail often, not always. It does not stop deepfakes.</string>
+    <string name="little">This phone has little memory, so Cloak uses only three of its four AIs here and protects less well.</string>
     <string name="safer">What helps against deepfakes</string>
     <string name="safer_steps">No noise can promise to stop AI fakes. These steps help more:\n\n<b>Instagram:</b> open your profile, then Menu, then Sharing and reuse. Turn off Posts and Reels. Then nobody can make stickers from your posts inside the app. A private account does the same.\n\n<b>WhatsApp:</b> send photos as View once. In Settings, Privacy, let only your contacts see your profile photo.\n\n<b>Someone made a fake of you?</b> Take a screenshot, report it in the app, and tell an adult you trust.</string>
     <string name="by_itself">Protect new camera photos while the phone charges</string>

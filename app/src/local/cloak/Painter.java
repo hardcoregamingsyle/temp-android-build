@@ -152,7 +152,7 @@ final class Painter {
     }
 
     /** A phone that cannot give one app much memory. */
-    private static boolean little(Context context) {
+    static boolean little(Context context) {
         if (!android.os.Process.is64Bit()) {
             return true;
         }
