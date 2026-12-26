@@ -74,7 +74,7 @@ class Painter(nn.Module):
         nn.init.normal_(self.leave.weight, std=0.01)
         nn.init.zeros_(self.leave.bias)
         # and a pattern laid over the answer itself, repeated every `skin` pixels: the quickest thing to learn
-        self.skin = nn.Parameter(torch.zeros(1, 3 * 16, skin // 4, skin // 4)) if skin else None
+        self.skin = nn.Parameter(torch.randn(1, 3 * 16, skin // 4, skin // 4) * 0.1) if skin else None
 
     def forward(self, photo, room):
         x = F.pixel_unshuffle(torch.cat((photo * 2 - 1, room * (255 / 16)), 1), 4)
