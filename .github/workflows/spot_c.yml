@@ -9,7 +9,7 @@ on:
         description: 'whose looks: any of mobilesam,efficientsam,sam2,efficientvit and the finders'
         default: 'mobilesam,efficientsam,sam2,efficientvit,u2netp'
       half:
-        description: 'half = weights in half precision (as in the app), whole = in full'
+        description: 'half = weights in half precision, halves = the large sums as well, whole = all in full'
         default: 'half'
       only_looks:
         description: '1 = only find out which looks can be written down, going on when one cannot'
@@ -77,12 +77,14 @@ jobs:
         run: |
           pip install --quiet numpy==2.4.6 pillow==13.0.0
           lscpu | grep -E "Model name|^CPU\(s\)"
-          cd engine/tests && python -u spot_test.py ../../libspot.so ../../looks -
+          (cd engine/tests && python -u spot_test.py ../../libspot.so ../../looks -)
+          OUT=spot_plain bash ci/spot_lib.sh
+          head -c 9000000 /dev/urandom > noise.bin
+          /usr/bin/time -f "all of them on one large photo: %M KB of memory at most, %e s" ./spot_plain looks 2 4000 3000 noise.bin
       - name: Once more under the memory checker
         run: |
           SANE="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g -O1" OUT=spot_try bash ci/spot_lib.sh
           echo "leak:libonnxruntime" > leaks.txt && export LSAN_OPTIONS=suppressions=leaks.txt
-          head -c 9000000 /dev/urandom > noise.bin
           ./spot_try looks 3 2000 1500 noise.bin
           ./spot_try looks 3 461 1024 noise.bin
           ./spot_try looks 2 3000 700 noise.bin

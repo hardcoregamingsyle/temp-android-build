@@ -9,6 +9,8 @@ import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -92,6 +94,12 @@ public final class NewPhotos extends JobService {
                 .setTriggerContentMaxDelay(5000);
     }
 
+    private static boolean plugged(Context context) {
+        Intent battery = context.registerReceiver(null,
+                new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        return battery != null && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+    }
+
     private static void schedule(Context context, JobInfo.Builder job) {
         try {
             context.getSystemService(JobScheduler.class).schedule(job.build());
@@ -106,7 +114,7 @@ public final class NewPhotos extends JobService {
         if (!on(app)) {
             return false;
         }
-        if (!app.getSystemService(BatteryManager.class).isCharging()) {
+        if (!plugged(app)) {
             // The time was up for what was left over. It waits for the charger now.
             schedule(app, job(app).setMinimumLatency(SOON));
             return false;

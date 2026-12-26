@@ -11,7 +11,7 @@
     <string name="safer">What helps against deepfakes</string>
     <string name="safer_steps">No noise can promise to stop AI fakes. These steps help more:\n\n<b>Instagram:</b> open your profile, then Menu, then Sharing and reuse. Turn off Posts and Reels. Then nobody can make stickers from your posts inside the app. A private account does the same.\n\n<b>WhatsApp:</b> send photos as View once. In Settings, Privacy, let only your contacts see your profile photo.\n\n<b>Someone made a fake of you?</b> Take a screenshot, report it in the app, and tell an adult you trust.</string>
     <string name="by_itself">Protect new camera photos while the phone charges</string>
-    <string name="by_itself_help">Each new photo you take gets a protected copy the next time the charger is in. Your own photo stays as it is. Need one sooner? Pick it above.</string>
+    <string name="by_itself_help">Each new photo you take gets a protected copy while the phone is charging, for example at night. Your own photo stays as it is. Need one sooner? Pick it above.</string>
     <string name="photos_title">Protected photos</string>
     <string name="empty">Nothing here yet. Tap Pick photos, or use Share in your gallery. Copies are saved in Pictures/Cloak.</string>
     <string name="look">Look</string>

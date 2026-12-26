@@ -7,7 +7,7 @@ without (1 x 3 x side x side, 0..1) and, for some, where the piece lies ("at", i
 which way every pixel should go; "goal", how far the noise is from its goal (cloak/real/base.py, drowned); and from a finder
 "found", where it saw people in the picture without noise. PyTorch itself writes the list of steps, way back included; here
 each step becomes a step of the file, whatever does not depend on the inputs is worked out beforehand, and the weights are
-kept in half precision (whole: in full).
+kept in half precision (whole: in full). halves: the large products are worked out in half precision too.
 check: the usual runner does the file, and both must give the same.
 """
 from __future__ import annotations
@@ -313,7 +313,28 @@ def written(look, examples, names, ends=("way", "goal"), made=None):
     return sheet, feeds, {name: CODES[np.dtype(np.float32)] for name in ends}
 
 
-def packed(sheet, feeds, ends, half=True, about=None):
+def in_halves(sheet, steps, kinds):
+    """The large products are to be worked out in half precision: twice as quick on phones that can, and on the others the
+    runner itself turns them back. What goes in and out is turned over right before and after."""
+    small = {n for n, v in sheet.fixed.items() if v.dtype != np.float32 or v.size > 256 and np.abs(v).max() >= 60000}
+    turned, done = set(), []
+
+    def halved(n):
+        if n not in turned:
+            turned.add(n)
+            done.append(("Cast", [n], [n + "r"], {"to": 10}, ""))
+        return n + "r"
+
+    for kind, ins, outs, how, domain in steps:
+        if kind in kinds and not domain and not small & set(ins):
+            done.append((kind, [halved(n) for n in ins], [outs[0] + "r"], how, domain))
+            done.append(("Cast", [outs[0] + "r"], outs, {"to": 1}, ""))
+        else:
+            done.append((kind, ins, outs, how, domain))
+    return done
+
+
+def packed(sheet, feeds, ends, half=True, about=None, halves=()):
     """The bytes of the file: only what the answers need, the larger numbers in half precision."""
     needed, steps = set(ends), []
     for kind, ins, outs, how, domain in reversed(sheet.steps):
@@ -321,6 +342,8 @@ def packed(sheet, feeds, ends, half=True, about=None):
             steps.append((kind, ins, outs, how, domain))
             needed |= set(ins)
     steps.reverse()
+    if halves:
+        steps = in_halves(sheet, steps, halves)
     fixed, more = {}, []
     for name, v in sheet.fixed.items():
         if name not in needed:
@@ -381,8 +404,9 @@ def _places(sam):
     return None
 
 
-def look_of(name, centred=1.0):
-    """One look of an AI as a function of tensors alone, and what is needed to write it down."""
+def look_of(name, centred=1.0, loud=1.0):
+    """One look of an AI as a function of tensors alone, and what is needed to write it down. loud: the way back comes so many
+    times larger (half precision knows no very small numbers)."""
     if name not in R.MODELS:
         (eye,) = finder_team([name])
         inner = Inside(eye)
@@ -393,7 +417,7 @@ def look_of(name, centred=1.0):
             eye.score_at(noised)
             maps = inner.maps()
             goal = drowned(maps, before, [m.detach().mean((2, 3), keepdim=True) for m in maps], centred)
-            (way,) = torch.autograd.grad(goal, noised)
+            (way,) = torch.autograd.grad(goal * loud, noised)
             return way, goal, found if found.shape[-1] <= 128 else F.avg_pool2d(found, max(1, found.shape[-1] // 64))
 
         for p in eye.net.parameters() if hasattr(eye.net, "parameters") else ():
@@ -421,7 +445,7 @@ def look_of(name, centred=1.0):
     def look(noised, clean):
         found, before = inner(noised), inner(clean)
         goal = drowned(found, before, [v.detach().mean((2, 3), keepdim=True) for v in found], centred)
-        (way,) = torch.autograd.grad(goal, noised)
+        (way,) = torch.autograd.grad(goal * loud, noised)
         return way, goal
 
     return lying if given else look, dict(side=side, kind="stretched" if sam.stretched else "piece", ends=("way", "goal"), place=given)
@@ -434,14 +458,14 @@ def main():
     torch.manual_seed(0)
     for name in names:
         began = time.time()
-        look, how = look_of(name)
+        look, how = look_of(name, loud=4096.0 if "halves" in further else 1.0)
         side, given = how["side"], how["place"]
         clean = F.interpolate(torch.rand(1, 3, side // 13, side // 13), size=(side, side), mode="bicubic").clamp(0, 1)
         noised = (clean + 0.06 * torch.randn_like(clean)).clamp(0, 1).requires_grad_(True)
         at = (3, 11)
         examples, words = [noised, clean] + ([given[0](*at)] if given else []), ["noised", "clean"] + (["place"] if given else [])
         sheet, feeds, ends = written(look, examples, words, how["ends"], {"place": given[1]} if given else None)
-        data, count = packed(sheet, feeds, ends, "whole" not in further, {"look": f"{how['kind']} {side}"})
+        data, count = packed(sheet, feeds, ends, "whole" not in further, {"look": f"{how['kind']} {side}"}, ("MatMul", "Gemm", "Conv") if "halves" in further else ())
         file = folder / f"look_{name}.onnx"
         file.write_bytes(data)
         print(f"{name}: {how['kind']} {side}, {count} steps, {len(data) / 1e6:.1f} MB, written in {time.time() - began:.0f} s", flush=True)
