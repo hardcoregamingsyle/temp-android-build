@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.security.SecureRandom;
 
 /** The noise itself: a small network (assets/painter.bin) run by the C code in app/native. */
 final class Painter {
@@ -14,6 +15,7 @@ final class Painter {
 
     private static boolean ready; // the C code is loaded
     private static long net; // 0 = not read yet
+    private static final SecureRandom CHANCE = new SecureRandom();
 
     private Painter() {
     }
@@ -36,7 +38,8 @@ final class Painter {
                         + "If that does not help, install the app again.");
             }
         }
-        int said = paint(net, picture, strength);
+        // Where the fake patches lie: another place in every photo. The number is never kept.
+        int said = paint(net, picture, strength, CHANCE.nextLong());
         if (said == BAD_PHOTO) {
             throw new PlainException("This photo is too narrow to work on.");
         }
@@ -72,5 +75,5 @@ final class Painter {
 
     private static native void close(long net);
 
-    private static native int paint(long net, Bitmap picture, float strength);
+    private static native int paint(long net, Bitmap picture, float strength, long seed);
 }

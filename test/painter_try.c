@@ -23,7 +23,7 @@ int main(int count, char **words) {
         uint8_t *photo = malloc(stride * (size_t)h); /* exactly as large as it must be: a step outside is noticed */
         for (size_t k = 0; k < stride * (size_t)h; k++) photo[k] = (uint8_t)(k * 7 + k / 97);
         painter *p = painter_open(file, size);
-        int said = p ? painter_paint(p, photo, w, h, stride, 0.7f + 0.2f * (float)(i % 4), 1 + (int)i % 5) : -1;
+        int said = p ? painter_paint(p, photo, w, h, stride, 0.7f + 0.2f * (float)(i % 4), 0x9e3779b97f4a7c15u * i, 1 + (int)i % 5) : -1;
         printf("%d x %d: %d\n", w, h, said);
         if (said < 0 || said > 1) return 1;
         painter_close(p);

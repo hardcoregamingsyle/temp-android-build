@@ -32,10 +32,10 @@ static inline f4 splat(float v) { return (f4){v, v, v, v}; }
 typedef struct { int in, out, side; float *w, *b; } conv;           /* w: for every 16 outputs, all inputs times 16 */
 typedef struct { int c; float *around, *around_b, *gain, *say; conv up, down; } block;
 struct painter {
-    int width, tile, skin, depth[LEVELS], size[LEVELS];
+    int width, tile, skin, kinds, depth[LEVELS], size[LEVELS]; /* kinds: so many textures, each with its own wall and over */
     conv enter, leave, shrink[LEVELS - 1], grow[LEVELS - 1];
     block *down[LEVELS], *up[LEVELS - 1];
-    float *wall, *gain, *over;            /* over: the pattern laid over the answer, skin x skin pixels of 48 numbers (or none) */
+    float *wall, *gain, *over;            /* over: the pattern laid over the answer, kinds x skin x skin pixels of 48 numbers (or none) */
     float *store, *free_from, *store_end; /* one piece of memory holds them all */
 };
 
@@ -111,16 +111,27 @@ void painter_close(painter *p) {
     free(p);
 }
 
+/* A repeated pattern lies in the file as kinds x channels x side x side; here the channels of a pixel lie side by side. */
+static float *read_tiles(painter *p, reader *r, int side, int channels) {
+    size_t n = (size_t)side * side;
+    float *v = room_for(p, n * channels * p->kinds);
+    if (!v) { r->broken = 1; return NULL; }
+    for (int k = 0; k < p->kinds; k++)
+        for (int c = 0; c < channels; c++)
+            for (size_t i = 0; i < n; i++) v[(k * n + i) * channels + c] = next(r);
+    return v;
+}
+
 painter *painter_open(const uint8_t *data, size_t size) {
-    int32_t head[8];
+    int32_t head[9];
     if (size < sizeof head) return NULL;
     memcpy(head, data, sizeof head);
-    if (memcmp(data, "CLK3", 4) || head[1] < LANE || head[1] > 256 || head[1] % LANE || head[2] < 1 || head[2] > 512 || head[7] < 0 || head[7] > 256) return NULL;
+    if (memcmp(data, "CLK4", 4) || head[1] < LANE || head[1] > 256 || head[1] % LANE || head[2] < 1 || head[2] > 512 || head[7] < 0 || head[7] > 256 || head[8] < 1 || head[8] > 16) return NULL;
     painter *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     reader r = {data + sizeof head, data + size, 0};
     int wide[LEVELS] = {1, 2, 4, 6};
-    p->width = head[1]; p->tile = head[2]; p->skin = head[7];
+    p->width = head[1]; p->tile = head[2]; p->skin = head[7]; p->kinds = head[8];
     /* every number of the file once, and up to 16 more for each list to start on a round address */
     p->store = NULL;
     if (posix_memalign((void **)&p->store, 64, (size / 2 + 16 * 4096) * sizeof(float))) { p->store = NULL; painter_close(p); return NULL; }
@@ -134,11 +145,7 @@ painter *painter_open(const uint8_t *data, size_t size) {
         if (!p->down[i] || (i < LEVELS - 1 && !p->up[i])) { painter_close(p); return NULL; }
     }
     read_conv(p, &r, &p->enter, 64, p->width, 3);
-    p->wall = room_for(p, (size_t)p->tile * p->tile * p->width);
-    if (p->wall) {
-        for (int c = 0; c < p->width; c++)
-            for (int i = 0; i < p->tile * p->tile; i++) p->wall[(size_t)i * p->width + c] = next(&r);
-    } else r.broken = 1;
+    p->wall = read_tiles(p, &r, p->tile, p->width);
     for (int i = 0; i < LEVELS && !r.broken; i++)
         for (int j = 0; j < p->depth[i]; j++) read_block(p, &r, &p->down[i][j], p->size[i]);
     for (int i = 0; i < LEVELS - 1 && !r.broken; i++) read_conv(p, &r, &p->shrink[i], p->size[i], p->size[i + 1], 2);
@@ -147,13 +154,7 @@ painter *painter_open(const uint8_t *data, size_t size) {
         for (int j = 0; j < p->depth[i]; j++) read_block(p, &r, &p->up[i][j], p->size[i]);
     if (!r.broken) p->gain = list(p, &r, p->width);
     if (!r.broken) read_conv(p, &r, &p->leave, p->width, 48, 3);
-    if (!r.broken && p->skin) {
-        p->over = room_for(p, (size_t)p->skin * p->skin * 48);
-        if (p->over) {
-            for (int c = 0; c < 48; c++)
-                for (int i = 0; i < p->skin * p->skin; i++) p->over[(size_t)i * 48 + c] = next(&r);
-        } else r.broken = 1;
-    }
+    if (!r.broken && p->skin) p->over = read_tiles(p, &r, p->skin, 48);
     if (r.broken || r.at != r.end) { painter_close(p); return NULL; }
     return p;
 }
@@ -208,6 +209,79 @@ static void each(team *t, work fn, void *what, int units) {
     pthread_mutex_lock(&t->lock);
     while (t->busy > 0) pthread_cond_wait(&t->over, &t->lock);
     pthread_mutex_unlock(&t->lock);
+}
+
+/* ---- fake patches: exactly the layout of engine/cloak/patches.py, which says what they are for ---- */
+
+#define SMALL 32         /* the patches' usual size: 32 to 64 cells of 4 x 4 pixels */
+#define SPREAD 33
+#define FINE 16          /* distances are taken in 16ths of a cell */
+#define LOOSE 12         /* the bends of the borders: one chance push every 12 cells */
+#define SHIFTS 64
+
+typedef struct { int kind, down, over; int64_t y, x; } patch; /* its texture, how far that is shifted, its middle */
+typedef struct { int rows, across, count, bends, push; patch *all; int *bend[2]; uint16_t *which; } layout;
+
+static int below(uint64_t *state, int n) {
+    *state = *state * 6364136223846793005u + 1442695040888963407u;
+    return (int)((*state >> 33) % (uint64_t)n);
+}
+
+/* which patch every cell of a row belongs to: the one with the nearest middle, after the bends */
+static void lay_unit(void *what, int y, float *own) {
+    layout *l = what;
+    int gy = y / LOOSE, fy = y % LOOSE;
+    (void)own;
+    for (int x = 0; x < l->across; x++) {
+        int gx = x / LOOSE, fx = x % LOOSE;
+        int64_t at[2], best = 0;
+        for (int i = 0; i < 2; i++) {
+            const int *v = l->bend[i] + (size_t)gy * l->bends + gx, *w = v + l->bends;
+            at[i] = ((int64_t)(v[0] * (LOOSE - fx) + v[1] * fx) * (LOOSE - fy) + (int64_t)(w[0] * (LOOSE - fx) + w[1] * fx) * fy) / (LOOSE * LOOSE) - l->push / 2;
+        }
+        at[0] += FINE * y; at[1] += FINE * x;
+        int mine = 0;
+        for (int n = 0; n < l->count; n++) {
+            int64_t a = at[0] - l->all[n].y, b = at[1] - l->all[n].x, far = a * a + b * b;
+            if (!n || far < best) { best = far; mine = n; }
+        }
+        l->which[(size_t)y * l->across + x] = (uint16_t)mine;
+    }
+}
+
+static void drop_layout(layout *l) { free(l->all); free(l->bend[0]); free(l->bend[1]); free(l->which); }
+
+/* rows x across: the photo in cells of 4 x 4 pixels; returns 0 when the memory was not enough */
+static int lay(team *t, layout *l, int rows, int across, int kinds, uint64_t seed) {
+    int pitch = SMALL + below(&seed, SPREAD), ny = rows / pitch + 3, nx = across / pitch + 3, edge = pitch / 10, lines = rows / LOOSE + 2;
+    *l = (layout){.rows = rows, .across = across, .count = ny * nx, .bends = across / LOOSE + 2, .push = FINE * pitch * 3 / 10};
+    l->all = calloc((size_t)l->count, sizeof(patch));
+    l->which = malloc(sizeof(uint16_t) * (size_t)rows * across);
+    for (int i = 0; i < 2; i++) l->bend[i] = malloc(sizeof(int) * (size_t)lines * l->bends);
+    if (!l->all || !l->which || !l->bend[0] || !l->bend[1]) { drop_layout(l); return 0; }
+    for (int i = 0; i < ny; i++)
+        for (int j = 0; j < nx; j++) {
+            patch *me = l->all + i * nx + j;
+            me->y = FINE * ((i - 1) * pitch + edge + below(&seed, pitch - 2 * edge));
+            me->x = FINE * ((j - 1) * pitch + edge + below(&seed, pitch - 2 * edge));
+            int k = below(&seed, kinds);
+            for (int again = 0; again < kinds; again++, k = (k + 1) % kinds) /* another texture than its neighbours, if there is one */
+                if (!((i && j && me[-nx - 1].kind == k) || (i && me[-nx].kind == k) || (i && j + 1 < nx && me[-nx + 1].kind == k) || (j && me[-1].kind == k))) break;
+            me->kind = k;
+            me->down = below(&seed, SHIFTS);
+            me->over = below(&seed, SHIFTS);
+        }
+    for (int i = 0; i < 2; i++)
+        for (int n = 0; n < lines * l->bends; n++) l->bend[i][n] = below(&seed, l->push);
+    each(t, lay_unit, l, rows);
+    return 1;
+}
+
+/* where in a repeated pattern (kinds x side x side pixels) the pixel (y, x) lies */
+static inline size_t place(const layout *l, int y, int x, int side) {
+    if (!l) return (size_t)(y % side) * side + x % side;
+    const patch *p = l->all + l->which[(size_t)y * l->across + x];
+    return ((size_t)p->kind * side + (y + p->down) % side) * side + (x + p->over) % side;
 }
 
 /* ---- maps ---- */
@@ -276,7 +350,7 @@ static void even(float *v, const float *gain, int c) {
     for (int i = 0; i < c; i++) v[i] *= gain[i] * k;
 }
 
-typedef struct { const map *in; map *out; const conv *c; const block *b; const painter *p; int step; const float *photo, *room; int h, w; float *noise; } task;
+typedef struct { const map *in; map *out; const conv *c; const block *b; const painter *p; const layout *l; int step; const float *photo, *room; int h, w; float *noise; } task;
 
 /* one stretch of a row of a convolution with a small window; step 2 halves the size */
 static void conv_unit(void *what, int unit, float *own) {
@@ -366,11 +440,11 @@ static void join_unit(void *what, int y, float *own) {
 
 static void wall_unit(void *what, int y, float *own) {
     const task *t = what;
-    int c = t->out->c, tile = t->p->tile;
+    int c = t->out->c;
     (void)own;
     for (int x = 0; x < t->out->w; x++) {
         float *to = at(t->out, y, x);
-        const float *from = t->p->wall + ((size_t)(y % tile) * tile + x % tile) * c;
+        const float *from = t->p->wall + place(t->l, y, x, t->p->tile) * c;
         for (int i = 0; i < c; i++) to[i] += from[i];
     }
 }
@@ -391,7 +465,7 @@ static void leave_unit(void *what, int unit, float *own) {
     weigh(own, n, t->c, out);
     if (t->p->skin)
         for (int x = 0; x < n; x++) {
-            const float *from = t->p->over + ((size_t)(y % t->p->skin) * t->p->skin + (x0 + x) % t->p->skin) * 48;
+            const float *from = t->p->over + place(t->l, y, x0 + x, t->p->skin) * 48;
             for (int i = 0; i < 48; i++) out[x * 48 + i] += from[i];
         }
     for (int x = 0; x < n; x++)
@@ -406,10 +480,11 @@ static void leave_unit(void *what, int unit, float *own) {
 }
 
 /* photo and room are h x w; returns 0 when the memory was not enough */
-static int draw(team *t, const painter *p, const float *photo, const float *room, int h, int w, float *noise) {
+static int draw(team *t, const painter *p, const float *photo, const float *room, int h, int w, uint64_t seed, float *noise) {
     int H = (h + UNIT - 1) / UNIT * UNIT / 4, W = (w + UNIT - 1) / UNIT * UNIT / 4, fine = 0;
+    layout plan = {0}, *l = p->kinds > 1 ? &plan : NULL; /* a painter with one texture has no patches */
     map in = new_map(H, W, 64), x = new_map(H, W, p->width), kept[LEVELS] = {{0}};
-    if (!in.v || !x.v) goto out;
+    if (!in.v || !x.v || (l && !lay(t, l, H, W, p->kinds, seed))) goto out;
     task j = {.out = &in, .photo = photo, .room = room, .h = h, .w = w};
     each(t, fold_unit, &j, H);
     j = (task){.in = &in, .out = &x, .c = &p->enter, .step = 1};
@@ -432,7 +507,7 @@ static int draw(team *t, const painter *p, const float *photo, const float *room
         free(x.v);
         x = kept[i]; kept[i].v = NULL;
         if (i == 0) {
-            j = (task){.out = &x, .p = p};
+            j = (task){.out = &x, .p = p, .l = l};
             each(t, wall_unit, &j, x.h);
         }
         run_blocks(t, p->up[i], p->depth[i], &x);
@@ -440,12 +515,13 @@ static int draw(team *t, const painter *p, const float *photo, const float *room
     }
     j = (task){.out = &x, .p = p};
     each(t, even_unit, &j, x.h);
-    j = (task){.in = &x, .c = &p->leave, .p = p, .room = room, .noise = noise, .h = h, .w = w};
+    j = (task){.in = &x, .c = &p->leave, .p = p, .l = l, .room = room, .noise = noise, .h = h, .w = w};
     each(t, leave_unit, &j, H * parts(W));
     fine = 1;
 out:
     free(in.v); free(x.v);
     for (int i = 0; i < LEVELS; i++) free(kept[i].v);
+    if (l && l->which) drop_layout(l);
     return fine;
 }
 
@@ -604,7 +680,7 @@ static void add_unit(void *what, int y, float *own) {
 
 /* ---- the whole way ---- */
 
-int painter_paint(const painter *p, uint8_t *rgba, int width, int height, size_t stride, float more, int threads) {
+int painter_paint(const painter *p, uint8_t *rgba, int width, int height, size_t stride, float more, uint64_t seed, int threads) {
     if (!p || !rgba || width < 1 || height < 1 || stride < (size_t)width * 4 || !(more > 0) || more > 4) return PAINTER_BAD_PHOTO;
     double scale = (double)CANVAS / (width > height ? width : height);
     picture d = {.rgba = rgba, .stride = stride, .H = height, .W = width, .more = more};
@@ -636,7 +712,7 @@ int painter_paint(const painter *p, uint8_t *rgba, int width, int height, size_t
         free(d.half); d.half = NULL;
         drop_taps(&d.across); drop_taps(&d.down);
         d.across = d.down = (taps){0};
-        if (allow(&t, &d) && draw(&t, p, d.photo, d.room, d.h, d.w, d.noise)
+        if (allow(&t, &d) && draw(&t, p, d.photo, d.room, d.h, d.w, seed, d.noise)
             && make_taps(&d.across, d.w, width, 1) && make_taps(&d.down, d.h, height, 1) && make_taps(&d.across1, d.w, width, 0) && make_taps(&d.down1, d.h, height, 0)) {
             each(&t, add_unit, &d, height);
             answer = PAINTER_FINE;

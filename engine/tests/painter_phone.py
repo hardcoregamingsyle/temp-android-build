@@ -1,6 +1,6 @@
 """Does the phone's C code (app/native/painter.c) draw the same picture as the Python it was written after?
 
-    python painter_phone.py <the C code as a library> [painter.pt] [photo ...] [threads=4]
+    python painter_phone.py <the C code as a library> [painter.pt] [photo ...] [threads=4] [skin=0] [kinds=1]
 
 Without a painter one with random numbers is used (a hard case: its noise is loud everywhere).
 The photos are the public samples and made-up pictures of awkward sizes. Also tried: strengths,
@@ -34,18 +34,18 @@ class Phone:
         self.c = ctypes.CDLL(str(Path(library).resolve()))
         self.c.painter_open.restype, self.c.painter_open.argtypes = ctypes.c_void_p, (ctypes.c_char_p, ctypes.c_size_t)
         self.c.painter_close.argtypes = (ctypes.c_void_p,)
-        self.c.painter_paint.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_size_t, ctypes.c_float, ctypes.c_int)
+        self.c.painter_paint.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_size_t, ctypes.c_float, ctypes.c_uint64, ctypes.c_int)
         self.bytes = Path(file).read_bytes()
         self.net = self.c.painter_open(self.bytes, len(self.bytes))
         assert self.net, "the C code does not take the file"
 
-    def paint(self, rgb, more=1.0, threads=THREADS, spare=0):
+    def paint(self, rgb, more=1.0, threads=THREADS, spare=0, seed=0):
         """(the picture, seconds, what it answered); `spare`: unused bytes at the end of every row"""
         h, w = rgb.shape[:2]
         rows = np.full((h, w * 4 + spare), 77, np.uint8)
         rows[:, : w * 4].reshape(h, w, 4)[..., :3] = rgb
         began = time.time()
-        said = self.c.painter_paint(self.net, rows.ctypes.data, w, h, rows.shape[1], more, threads)
+        said = self.c.painter_paint(self.net, rows.ctypes.data, w, h, rows.shape[1], more, seed, threads)
         took = time.time() - began
         seen = rows[:, : w * 4].reshape(h, w, 4)
         assert (seen[..., 3] == 77).all() and (rows[:, w * 4 :] == 77).all(), "it wrote where it should not"
@@ -71,7 +71,7 @@ def main():
         net, photos = painter.load(words[1])[0], words[2:]
     else:
         torch.manual_seed(5)
-        net, photos = painter.Painter(skin=int(given.get("skin", 0))), words[1:]
+        net, photos = painter.Painter(skin=int(given.get("skin", 0)), kinds=int(given.get("kinds", 1))), words[1:]
         with torch.no_grad():
             net.leave.weight.normal_(0, 0.05)
             net.wall.normal_(0, 1)
@@ -87,8 +87,9 @@ def main():
     worst = 0.0
     for i, (name, rgb) in enumerate(pictures):
         more = (1.0, 0.7, 1.4)[i % 3]
-        want = painter.paint(net, rgb, more)
-        got, took, said = phone.paint(rgb, more, spare=(0, 36)[i % 2])
+        seed = (0, 2**64 - 1, 1234567890123456789, 987654321)[i % 4]
+        want = painter.paint(net, rgb, more, seed)
+        got, took, said = phone.paint(rgb, more, spare=(0, 36)[i % 2], seed=seed)
         assert said == 0, f"{name}: it answered {said}"
         gap = np.abs(want.astype(int) - got.astype(int))
         off = float((gap > 0).mean())
@@ -99,11 +100,13 @@ def main():
     one, slow, _ = phone.paint(rgb, threads=1)
     many, fast, _ = phone.paint(rgb, threads=8)
     assert (one == many).all(), "one hand and many hands draw different pictures"
+    if net.kinds > 1:
+        assert (phone.paint(rgb, seed=1)[0] != many).mean() > 0.2, "another seed should lay the patches out in another way"
     print(f"one hand {slow:.2f} s, eight {fast:.2f} s, the same picture")
     assert phone.paint(made_up(4, 4000, 1))[2] == 1, "a thread should be refused"
     assert phone.paint(rgb, more=0.0)[2] == 1 and phone.paint(rgb, more=float("nan"))[2] == 1, "a senseless strength should be refused"
     good = phone.bytes
-    for name, bad in (("cut short", good[:-2]), ("too long", good + b"\0\0"), ("another kind", b"XLK3" + good[4:]), ("no numbers", good[:5000] + b"\xff\xff" * 50 + good[5100:]), ("empty", b""), ("a wild size", good[:4] + b"\x30\x00\x00\x01" + good[8:]), ("a wild depth", good[:12] + b"\xff\xff\xff\x7f" + good[16:])):
+    for name, bad in (("cut short", good[:-2]), ("too long", good + b"\0\0"), ("another kind", b"XLK3" + good[4:]), ("no numbers", good[:5000] + b"\xff\xff" * 50 + good[5100:]), ("empty", b""), ("a wild size", good[:4] + b"\x30\x00\x00\x01" + good[8:]), ("a wild depth", good[:12] + b"\xff\xff\xff\x7f" + good[16:]), ("a wild number of textures", good[:32] + b"\xff\xff\xff\x7f" + good[36:]), ("no texture", good[:32] + b"\0\0\0\0" + good[36:])):
         assert not phone.c.painter_open(bad, len(bad)), f"a damaged file was taken ({name})"
     phone.c.painter_close(phone.net)
     print(f"ALL FINE: the phone's code draws the same picture (at most {100 * worst:.2f} in 100 numbers one step off)")

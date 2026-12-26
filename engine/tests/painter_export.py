@@ -30,7 +30,7 @@ def write(net, path):
     state, names = net.state_dict(), order(net)
     if sorted(names) != sorted(state):
         raise SystemExit(f"the painter and the phone's list differ: {sorted(set(names) ^ set(state))[:4]}")
-    head = b"CLK3" + np.array([net.plan["width"], net.plan["tile"], *net.plan["depths"], net.plan.get("skin", 0) // 4], "<i4").tobytes()
+    head = b"CLK4" + np.array([net.plan["width"], net.plan["tile"], *net.plan["depths"], net.plan.get("skin", 0) // 4, net.kinds], "<i4").tobytes()
     body = b"".join(state[n].detach().numpy().astype("<f2").tobytes() for n in names)
     Path(path).write_bytes(head + body)
     return len(head) + len(body)
@@ -38,11 +38,11 @@ def write(net, path):
 
 def read(data):
     """The painter back from the bytes of such a file (the phone test takes them out of the app)."""
-    head = np.frombuffer(data[4:32], "<i4")
-    if data[:4] != b"CLK3":
+    head = np.frombuffer(data[4:36], "<i4")
+    if data[:4] != b"CLK4":
         raise ValueError("this is no painter file")
-    net = painter.Painter(int(head[0]), tuple(int(n) for n in head[2:6]), int(head[1]), 4 * int(head[6]))
-    state, at = net.state_dict(), 32
+    net = painter.Painter(int(head[0]), tuple(int(n) for n in head[2:6]), int(head[1]), 4 * int(head[6]), int(head[7]))
+    state, at = net.state_dict(), 36
     for name in order(net):
         n = state[name].numel()
         state[name] = torch.from_numpy(np.frombuffer(data, "<f2", n, at).astype(np.float32)).reshape(state[name].shape)

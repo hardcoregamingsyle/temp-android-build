@@ -253,7 +253,9 @@ def pull(saved):
 
 def same_as_python(name, saved, more=1.0, own_colours=False):
     """Is the saved photo what the Python painter draws? (likeness of the noise, average change in steps of 255)
-    own_colours: phones turn some files into colours a little differently; what a mere change of colours explains is not counted as noise."""
+    own_colours: phones turn some files into colours a little differently; what a mere change of colours explains is not counted as noise.
+    A painter with several textures lays them out anew for every photo and keeps no note of it. Then the likeness is that of the
+    noise's loudness from place to place (that the noise itself is the same is shown with a known seed, by painter_phone.py)."""
     got = np.asarray(Image.open(pull(saved)).convert("RGB"))
     sent = np.asarray(ImageOps.exif_transpose(Image.open(WORK / name)).convert("RGB"))
     if got.shape != sent.shape:
@@ -265,6 +267,9 @@ def same_as_python(name, saved, more=1.0, own_colours=False):
     if own_colours:
         plain = np.concatenate([sent.reshape(-1, 3).astype(np.float32) / 255, np.ones((sent.shape[0] * sent.shape[1], 1), np.float32)], 1)
         a, b = (d.reshape(-1, 3) - plain @ np.linalg.lstsq(plain[::97], d.reshape(-1, 3)[::97], rcond=None)[0].astype(np.float32) for d in (a, b))
+    if NET.kinds > 1:
+        h, w = (n // 64 * 64 for n in sent.shape[:2])
+        a, b = (np.sqrt(np.square(d.reshape(sent.shape)[:h, :w]).reshape(h // 64, 64, w // 64, -1).mean((1, 3))) for d in (a, b))
     alike = float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-9))
     return alike, float(np.abs(a).mean())
 
