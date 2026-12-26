@@ -100,8 +100,8 @@ def main():
     one, slow, _ = phone.paint(rgb, threads=1)
     many, fast, _ = phone.paint(rgb, threads=8)
     assert (one == many).all(), "one hand and many hands draw different pictures"
-    if net.kinds > 1:
-        assert (phone.paint(rgb, seed=1)[0] != many).mean() > 0.2, "another seed should lay the patches out in another way"
+    if net.kinds > 1 or net.skin is not None:
+        assert (phone.paint(rgb, seed=1)[0] != many).mean() > 0.2, "another seed should lay the noise out in another way"
     print(f"one hand {slow:.2f} s, eight {fast:.2f} s, the same picture")
     assert phone.paint(made_up(4, 4000, 1))[2] == 1, "a thread should be refused"
     assert phone.paint(rgb, more=0.0)[2] == 1 and phone.paint(rgb, more=float("nan"))[2] == 1, "a senseless strength should be refused"

@@ -249,10 +249,17 @@ static void lay_unit(void *what, int y, float *own) {
     }
 }
 
-static void drop_layout(layout *l) { free(l->all); free(l->bend[0]); free(l->bend[1]); free(l->which); }
+static void drop_layout(layout *l) { free(l->all); free(l->bend[0]); free(l->bend[1]); free(l->which); *l = (layout){0}; }
 
 /* rows x across: the photo in cells of 4 x 4 pixels; returns 0 when the memory was not enough */
 static int lay(team *t, layout *l, int rows, int across, int kinds, uint64_t seed) {
+    if (kinds == 1) { /* one texture: the whole photo is one patch, only shifted */
+        *l = (layout){.rows = rows, .across = across, .count = 1, .all = calloc(1, sizeof(patch)), .which = calloc((size_t)rows * across, sizeof(uint16_t))};
+        if (!l->all || !l->which) { drop_layout(l); return 0; }
+        l->all->down = below(&seed, SHIFTS);
+        l->all->over = below(&seed, SHIFTS);
+        return 1;
+    }
     int pitch = SMALL + below(&seed, SPREAD), ny = rows / pitch + 3, nx = across / pitch + 3, edge = pitch / 10, lines = rows / LOOSE + 2;
     *l = (layout){.rows = rows, .across = across, .count = ny * nx, .bends = across / LOOSE + 2, .push = FINE * pitch * 3 / 10};
     l->all = calloc((size_t)l->count, sizeof(patch));
@@ -279,7 +286,6 @@ static int lay(team *t, layout *l, int rows, int across, int kinds, uint64_t see
 
 /* where in a repeated pattern (kinds x side x side pixels) the pixel (y, x) lies */
 static inline size_t place(const layout *l, int y, int x, int side) {
-    if (!l) return (size_t)(y % side) * side + x % side;
     const patch *p = l->all + l->which[(size_t)y * l->across + x];
     return ((size_t)p->kind * side + (y + p->down) % side) * side + (x + p->over) % side;
 }
@@ -482,9 +488,9 @@ static void leave_unit(void *what, int unit, float *own) {
 /* photo and room are h x w; returns 0 when the memory was not enough */
 static int draw(team *t, const painter *p, const float *photo, const float *room, int h, int w, uint64_t seed, float *noise) {
     int H = (h + UNIT - 1) / UNIT * UNIT / 4, W = (w + UNIT - 1) / UNIT * UNIT / 4, fine = 0;
-    layout plan = {0}, *l = p->kinds > 1 ? &plan : NULL; /* a painter with one texture has no patches */
+    layout plan = {0};
     map in = new_map(H, W, 64), x = new_map(H, W, p->width), kept[LEVELS] = {{0}};
-    if (!in.v || !x.v || (l && !lay(t, l, H, W, p->kinds, seed))) goto out;
+    if (!in.v || !x.v || !lay(t, &plan, H, W, p->kinds, seed)) goto out;
     task j = {.out = &in, .photo = photo, .room = room, .h = h, .w = w};
     each(t, fold_unit, &j, H);
     j = (task){.in = &in, .out = &x, .c = &p->enter, .step = 1};
@@ -507,7 +513,7 @@ static int draw(team *t, const painter *p, const float *photo, const float *room
         free(x.v);
         x = kept[i]; kept[i].v = NULL;
         if (i == 0) {
-            j = (task){.out = &x, .p = p, .l = l};
+            j = (task){.out = &x, .p = p, .l = &plan};
             each(t, wall_unit, &j, x.h);
         }
         run_blocks(t, p->up[i], p->depth[i], &x);
@@ -515,13 +521,13 @@ static int draw(team *t, const painter *p, const float *photo, const float *room
     }
     j = (task){.out = &x, .p = p};
     each(t, even_unit, &j, x.h);
-    j = (task){.in = &x, .c = &p->leave, .p = p, .l = l, .room = room, .noise = noise, .h = h, .w = w};
+    j = (task){.in = &x, .c = &p->leave, .p = p, .l = &plan, .room = room, .noise = noise, .h = h, .w = w};
     each(t, leave_unit, &j, H * parts(W));
     fine = 1;
 out:
     free(in.v); free(x.v);
     for (int i = 0; i < LEVELS; i++) free(kept[i].v);
-    if (l && l->which) drop_layout(l);
+    drop_layout(&plan);
     return fine;
 }
 

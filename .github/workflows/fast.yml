@@ -89,6 +89,8 @@ jobs:
         with:
           people: true
           crowd: true
+      - if: contains(matrix.job.more, 'readers=')
+        run: python3 -I ci/get_readers.py models
       - run: python3 -I ci/get_practice.py practice "$WORKER" "$PARTS" "$MOST"
         env:
           WORKER: ${{ matrix.job.worker }}

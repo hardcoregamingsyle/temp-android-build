@@ -7,7 +7,7 @@ A photo then costs one pass through it: no AI is asked, none has to be on the de
 
 The noise is held by the same rule as before: every pixel has an allowance, small where the
 photo is smooth and larger where its own detail hides a change (allowance()). A painter with several
-textures lays them out in fake patches, anew for every photo (patches.py). Everything here is
+textures lays them out in fake patches, anew for every photo; with one texture that is only shifted (patches.py). Everything here is
 made of plain operations, so the whole of it can be exported and run on a phone.
 """
 from __future__ import annotations
@@ -131,8 +131,8 @@ def allowance(photo, strength=STRENGTH):
 
 
 def new_plan(net, photo, seed):
-    """Another layout of fake patches for this photo (patches.py); None for a painter with one texture."""
-    return lay(*(-(-n // UNIT) * UNIT // CELL for n in photo.shape[-2:]), net.kinds, seed) if net.kinds > 1 else None
+    """Another layout for this photo (patches.py): where its fake patches lie, and how far each texture is shifted."""
+    return lay(*(-(-n // UNIT) * UNIT // CELL for n in photo.shape[-2:]), net.kinds, seed)
 
 
 def drawn(net, photo, room, plan=None):

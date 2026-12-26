@@ -28,7 +28,7 @@ extra = dict(a.split("=", 1) for a in sys.argv[4:])
 net, notes = painter.load(weights)
 rgb = R.load_photo(R.SAMPLES / R.PHOTOS[photo - 1])
 began, more = time.time(), float(extra.get("more", 1.0))
-_, done, size = E.on_the_phone(net, rgb, more, int(extra.get("camera", 4000)))
+_, done, size = E.on_the_phone(net, rgb, more, int(extra.get("camera", 4000)), 1000 + photo)  # (the layout is chance on the phone; here the same every time)
 took = time.time() - began
 out.mkdir(parents=True, exist_ok=True)
 Image.fromarray(done).save(out / f"photo{photo}_protected.png")

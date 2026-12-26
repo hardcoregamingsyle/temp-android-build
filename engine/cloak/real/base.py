@@ -169,18 +169,19 @@ def average_places(feats, shares, before):
     return found
 
 
-def patched(feats, clean, common, shares):
+def patched(feats, clean, common, shares, tell=1.0):
     """How far an inner picture is from showing nothing but the fake patches (patches.py): every place unlike the photo
-    without noise, like the average place under its own texture, and to be told from the places under the others."""
+    without noise, like the average place under its own texture, and (with weight `tell`) to be told from those under the others."""
     left = 0.0
     for f, c, m, s in zip(feats, clean, common, shares):
         f, covered, mid = f[0].float(), s.sum(0), m.mean(0, keepdim=True)
         far = 1.0 + F.cosine_similarity(f, c[0].float(), dim=0)
         like = 1.0 - F.cosine_similarity(f, torch.einsum("kc,khw->chw", m, s), dim=0)
-        tell = torch.einsum("chw,kc->khw", F.normalize(f - mid[0][:, None, None], dim=0), F.normalize(m - mid, dim=1))
-        pure = s * (s > 0.6)
-        wrong = -(F.log_softmax(tell / 0.2, 0) * pure).sum() / pure.sum().clamp(min=1.0)
-        left = left + ((far + like) * covered).sum() / covered.sum().clamp(min=1.0) + wrong
+        left = left + ((far + like) * covered).sum() / covered.sum().clamp(min=1.0)
+        if tell:
+            each = torch.einsum("chw,kc->khw", F.normalize(f - mid[0][:, None, None], dim=0), F.normalize(m - mid, dim=1))
+            pure = s * (s > 0.6)
+            left = left - tell * (F.log_softmax(each / 0.2, 0) * pure).sum() / pure.sum().clamp(min=1.0)
     return left / len(feats)
 
 
@@ -265,6 +266,8 @@ class RealSam(Segmenter):
     apart = None  # practice for the painter: the model's inner picture of the same look without noise (feature_maps); see drowned() (weighed by feature_weight)
     common = None  # and the average place in its inner pictures with noise so far, one for every picture
     asked = 1.0  # share of the looks in which the questions are asked as well; in the others only the inner picture counts (needs `apart`)
+    tell = 1.0  # with fake patches: the weight of "the textures are to be told apart" (patched())
+    scraps = False  # without fake patches: the best answer to a click is a small scrap round it, instead of anything without you, nothing included
     face_goal = "hide"  # what a face-aimed answer must be: "hide" = without the face; "spoil" = without the face OR half not-you (see hide_terms)
     decay = 1.0  # share of the noise's effect at an early layer that the rest of the model is shown
     skip = 1.0  # share of the pull that is passed back through each side branch
@@ -484,15 +487,15 @@ class RealSam(Segmenter):
                 (h, w), sizes = photo_extent(x), [f.shape[-2:] for f in feats]
                 shares = shares_of(patch[..., :h, :w] if self.stretched else patch, scene.kind, scene.kinds, sizes)
                 self.common = average_places(feats, shares, self.common)
-                inner = patched(feats, self.apart, self.common, shares)
+                inner = patched(feats, self.apart, self.common, shares, self.tell)
             if rng.random() >= self.asked:
                 return self._only_inner(inner, x)
         each = []
         for points, box in self._questions(scene, rng):
             answers = self.decode_every(enc, points, box)
-            if patch is not None:
-                scrap = self._scrap(points, box, scene, rng)
-                each.append(sum(self.scrap_terms(m, scrap, scene) for m in answers) / len(answers))
+            if patch is not None or self.scraps:
+                scrap = self._scrap(points, box, scene, rng, scene.real)
+                each.append(sum(self.scrap_terms(m, *scrap, scene) for m in answers) / len(answers))
                 continue
             each.append(sum(self.hide_terms(m, scene.fake, scene, want_other=False) for m in answers) / len(answers))
         each = torch.stack(each)
@@ -509,9 +512,9 @@ class RealSam(Segmenter):
             asked = []
             for points, box in self._face_questions(scene, rng):
                 answers = self.decode_every(enc, points, box)
-                if patch is not None:
-                    scrap = self._scrap(points, box, scene, rng)
-                    asked.append(sum(self.scrap_terms(m, scrap, scene, who=face) for m in answers) / len(answers))
+                if patch is not None or self.scraps:
+                    scrap = self._scrap(points, box, scene, rng, face)
+                    asked.append(sum(self.scrap_terms(m, *scrap, scene, who=face) for m in answers) / len(answers))
                     continue
                 asked.append(sum(self.hide_terms(m, scene.fake, scene, want_other=False, who=face, spoil=self.face_goal == "spoil") for m in answers) / len(answers))
             asked = torch.stack(asked)
@@ -558,11 +561,17 @@ class RealSam(Segmenter):
         carrier = (on_photo.detach() * x).sum()
         return carrier - carrier.detach() + value
 
-    def _scrap(self, points, box, scene, rng):
-        """The fake patch that would be the best answer to a question: the one under a click, or one within the box
-        (1 x 1 x h x w). An empty answer is no good: the app would take the whole photo."""
-        patch = scene.patch
-        n = patch.shape[-1]
+    def _scrap(self, points, box, scene, rng, who):
+        """The best answer to a question: (what should be in it, what may be in it), each 1 x 1 x h x w. An empty answer
+        is no good: the app would take the whole photo. With fake patches it is the one under a click, or one within
+        the box; without them a small round scrap where the click is, far too small to show the person (or the face: `who`)."""
+        patch = getattr(scene, "patch", None)
+        n = scene.real.shape[-1]
+        if patch is None:
+            u, v = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2) if box else (sum(p[i] for p in points) / len(points) for i in (0, 1))
+            at = (torch.arange(n) + 0.5) * self.input_size / n
+            away, size = ((at[:, None] - v) ** 2 + (at[None] - u) ** 2).sqrt()[None, None], float(who.sum()) ** 0.5 * self.input_size / n
+            return (away < min(48.0, 0.15 * size)).float(), (away < min(120.0, 0.33 * size)).float()
         if points:
             u, v = points[int(rng.integers(len(points)))]
             number = int(patch[0, 0, min(n - 1, max(0, int(v * n / self.input_size))), min(n - 1, max(0, int(u * n / self.input_size)))])
@@ -571,14 +580,15 @@ class RealSam(Segmenter):
             inside = torch.bincount(patch[0, 0, top : bottom + 1, left : right + 1].long().flatten()).double()
             inside[0] = 0  # (no photo there)
             number = int(rng.choice(len(inside), p=(inside / inside.sum()).numpy())) if float(inside.sum()) else 0
-        return ((patch == number) & (patch > 0)).float()
+        mine = ((patch == number) & (patch > 0)).float()
+        return mine, mine
 
-    def scrap_terms(self, logits, scrap, scene, who=None):
-        """Score one answer: it should be the fake patch `scrap`. The rest of you (or of `who`) must be out of it, the patch
-        in it, and never most of the photo."""
+    def scrap_terms(self, logits, scrap, may, scene, who=None):
+        """Score one answer: it should be the piece `scrap`, or a little more (`may`). The rest of you (or of `who`) must be
+        out of it, and it must never be most of the photo."""
         size = logits.shape[-2:]
-        real, valid, mine = (_fit(m, size) for m in (scene.real if who is None else who, scene.valid, scrap))
-        rest, share = real * (1.0 - mine), float(mine.sum() / (valid.sum() + 1.0))
+        real, valid, mine, near = (_fit(m, size) for m in (scene.real if who is None else who, scene.valid, scrap, may))
+        rest, share = real * (1.0 - near), float(near.sum() / (valid.sum() + 1.0))
         hide = (F.relu(logits + self.sure_no) * rest).sum() / (rest.sum() + 1.0)
         show = (F.relu(2.0 - logits) * mine).sum() / (mine.sum() + 1.0)
         prob = torch.sigmoid(logits) * valid

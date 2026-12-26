@@ -76,12 +76,12 @@ def match(mask, real):
 def answer(mask, real, valid):
     """(match, what an app would do with it): "you" is a good sticker; "nothing" and "whole photo" both end with the whole
     photo as the sticker, because that is what an app falls back to; "scrap" is anything else."""
-    fits, share = match(mask, real), mask.sum() / max(1, valid.sum())
-    if fits >= GOOD:
-        return fits, "you"
+    fits, share, you = match(mask, real), mask.sum() / max(1, valid.sum()), float(real.sum() / max(1, valid.sum()))
+    if fits >= GOOD or share < 0.01 and you >= GOOD:  # (of somebody who fills most of the photo, the whole photo is as good as a cut-out)
+        return max(fits, you if share < 0.01 else 0.0), "you"
     if share < 0.01:
         return fits, "nothing"
-    return fits, "whole photo" if share > 0.7 and real.sum() < 0.6 * valid.sum() else "scrap"
+    return fits, "whole photo" if share > 0.7 else "scrap"
 
 
 def main():
