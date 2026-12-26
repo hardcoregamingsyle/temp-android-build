@@ -38,18 +38,12 @@ final class Prefs {
 
     // ---- strength ----
 
-    String strength() {
-        return store.getString("strength", "normal");
+    Strength strength() {
+        return Strength.of(store.getString("strength", ""));
     }
 
-    void setStrength(String name) {
-        store.edit().putString("strength", name).apply();
-    }
-
-    /** Times the noise the network was taught with. */
-    float loudness() {
-        String name = strength();
-        return "gentle".equals(name) ? 0.7f : "strong".equals(name) ? 1.4f : 1.0f;
+    void setStrength(Strength strength) {
+        store.edit().putString("strength", strength.name()).apply();
     }
 
     // ---- new camera photos ----

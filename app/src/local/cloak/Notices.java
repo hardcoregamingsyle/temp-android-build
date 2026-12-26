@@ -37,11 +37,18 @@ final class Notices {
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
     }
 
-    static Notification working(Context context, int over, int all) {
+    /** `steps`: how much is done, of 1000. */
+    static Notification working(Context context, int over, int all, int steps, String left) {
+        Intent stop = new Intent(context, WorkService.class).setAction(WorkService.STOP);
         return start(context, "work")
                 .setContentTitle("Protecting your photos")
-                .setContentText(Words.progress(over, all))
-                .setProgress(all, over, false)
+                .setContentText(Words.progress(over, all)
+                        + (left.length() == 0 ? "" : ", " + left))
+                .setProgress(1000, steps, false)
+                .addAction(new Notification.Action.Builder(null, "Stop",
+                        PendingIntent.getService(context, 0, stop,
+                                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+                        .build())
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .build();

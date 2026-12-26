@@ -2,18 +2,20 @@
 <resources>
     <string name="app_name">Cloak</string>
     <string name="pick">Pick photos</string>
+    <string name="stop">Stop</string>
     <string name="strength">How strong?</string>
-    <string name="gentle">Gentle: hardly to be seen, protects least</string>
+    <string name="gentle">Gentle: hardest to see, protects least</string>
     <string name="normal">Normal</string>
-    <string name="strong">Strong: protects best, marks can be seen</string>
+    <string name="strong">Strong: looks like Normal, protects best, takes four times as long</string>
     <string name="truth">It makes sticker cut-outs of you fail often, not always. It does not stop deepfakes.</string>
     <string name="safer">What helps against deepfakes</string>
     <string name="safer_steps">No noise can promise to stop AI fakes. These steps help more:\n\n<b>Instagram:</b> open your profile, then Menu, then Sharing and reuse. Turn off Posts and Reels. Then nobody can make stickers from your posts inside the app. A private account does the same.\n\n<b>WhatsApp:</b> send photos as View once. In Settings, Privacy, let only your contacts see your profile photo.\n\n<b>Someone made a fake of you?</b> Take a screenshot, report it in the app, and tell an adult you trust.</string>
-    <string name="by_itself">Protect every new camera photo by itself</string>
-    <string name="by_itself_help">Each new photo you take gets a protected copy. Your own photo stays as it is.</string>
+    <string name="by_itself">Protect new camera photos while the phone charges</string>
+    <string name="by_itself_help">Each new photo you take gets a protected copy the next time the charger is in. Your own photo stays as it is. Need one sooner? Pick it above.</string>
     <string name="photos_title">Protected photos</string>
     <string name="empty">Nothing here yet. Tap Pick photos, or use Share in your gallery. Copies are saved in Pictures/Cloak.</string>
     <string name="look">Look</string>
+    <string name="licences">Made with</string>
     <string name="share">Share</string>
     <string name="channel_work">Working on photos</string>
     <string name="channel_ready">Photos ready</string>

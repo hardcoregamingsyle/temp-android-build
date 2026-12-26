@@ -10,6 +10,7 @@ import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.provider.MediaStore;
 
 import java.io.IOException;
@@ -27,16 +28,21 @@ final class Photos {
     private static final int LONGEST_SIDE = 4096;
     private static final int WORKING_SIDE = 1024; // a smaller photo is enlarged to this first
     private static final int QUALITY = 95;
+    private static final long ROOM = 40 << 20; // bytes: a copy is rarely larger than 10 million
 
     private Photos() {
     }
 
-    /** Returns where the protected copy is. Takes a few seconds: never call on the main thread. */
-    static Uri protect(Context context, Uri photo, float strength) throws IOException {
+    /** Returns where the protected copy is. Takes a minute or more: never call on the main thread. */
+    static Uri protect(Context context, Uri photo, Strength strength, Painter.Progress progress)
+            throws IOException {
+        if (Environment.getExternalStorageDirectory().getUsableSpace() < ROOM) {
+            throw cannotSave(); // better known before the work than after it
+        }
         Bitmap picture = null;
         try {
             picture = read(context, photo);
-            Painter.protect(context, picture, strength);
+            Painter.protect(context, picture, strength, progress);
             return save(context, picture);
         } catch (OutOfMemoryError e) {
             throw new PlainException(PlainException.words(e));

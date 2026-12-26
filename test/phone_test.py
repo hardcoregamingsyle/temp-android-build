@@ -2,11 +2,13 @@
 
     python test/phone_test.py <app.apk> <folder for pictures and results>
 
-Photos are picked, shared and "taken" on the phone; every protected copy is compared with what the
-Python painter draws with the same network (taken out of the app file itself). With BEFORE=<file>,
-the version people have now, it also checks that this app installs on top of that one; the old
-version worked through a laptop, whose helper then runs on this machine (the virtual phone reaches
-it at 10.0.2.2). Every step is checked and the screens are saved. Exit code 0 = every check passed.
+Photos are picked, shared and "taken" on the phone; in every protected copy the noise must lie as
+loud from place to place as the allowance says (engine/cloak/painter.py; whether it confuses AIs is
+for painter_exam.py, which runs the same C code). With BEFORE=<file>, the version people have now,
+it also checks that this app installs on top of that one; the old version worked through a laptop,
+whose helper then runs on this machine (the virtual phone reaches it at 10.0.2.2). A photo of a
+person (PERSON=<file>) is protected as well and kept, for the AIs to be asked about afterwards.
+Every step is checked and the screens are saved. Exit code 0 = every check passed.
 """
 import hashlib
 import json
@@ -22,11 +24,11 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+import torch
 from PIL import Image, ImageDraw, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine"), str(ROOT / "engine" / "tests")]
-import painter_export  # noqa: E402
 from cloak import painter  # noqa: E402
 
 APK, OUT = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
@@ -34,7 +36,8 @@ WORK = OUT / "work"
 PKG = "local.cloak"
 PORT = 8443
 BEFORE = os.environ.get("BEFORE", "")
-NET = painter_export.read(zipfile.ZipFile(APK).read("assets/painter.bin"))
+RECIPE = dict(w.split("=", 1) for w in zipfile.ZipFile(APK).read("assets/looks/recipe.txt").decode().strip().split(";"))
+EACH = 40 + 4 * int(RECIPE["looks"])  # seconds one photo may take here at the very most
 checks = []
 shots = 0
 
@@ -251,35 +254,31 @@ def pull(saved):
     return local
 
 
-def same_as_python(name, saved, more=1.0, own_colours=False):
-    """Is the saved photo what the Python painter draws? (likeness, average loudness in steps of 255)
-    own_colours: phones turn some files into colours a little differently; what a mere change of colours explains is not counted as noise.
-    The app lays the noise out anew for every photo and keeps no note of how. So the likeness is that of the noise's loudness
-    from place to place (that the noise itself is the same is shown with a known seed, by painter_phone.py)."""
+def noise_in(name, saved, more=1.0, own_colours=False):
+    """(how much the noise's loudness from place to place is like the allowance, its average in steps of 255, the most it could be)
+    own_colours: phones turn some files into colours a little differently; what a mere change of colours explains is not counted as noise."""
     got = np.asarray(Image.open(pull(saved)).convert("RGB"))
     sent = np.asarray(ImageOps.exif_transpose(Image.open(WORK / name)).convert("RGB"))
     if got.shape != sent.shape:
-        return 0.0, 0.0
-    want = WORK / "want.jpg"
-    Image.fromarray(painter.paint(NET, sent, more)).save(want, quality=95, subsampling=2)
-    a = got.astype(np.float32) - sent
-    b = np.asarray(Image.open(want)).astype(np.float32) - sent
+        return 0.0, 0.0, 1.0
+    d = got.astype(np.float32) - sent
     if own_colours:
         plain = np.concatenate([sent.reshape(-1, 3).astype(np.float32) / 255, np.ones((sent.shape[0] * sent.shape[1], 1), np.float32)], 1)
-        a, b = (d.reshape(-1, 3) - plain @ np.linalg.lstsq(plain[::97], d.reshape(-1, 3)[::97], rcond=None)[0].astype(np.float32) for d in (a, b))
+        d = d.reshape(-1, 3) - plain @ np.linalg.lstsq(plain[::97], d.reshape(-1, 3)[::97], rcond=None)[0].astype(np.float32)
     h, w = (n // 64 * 64 for n in sent.shape[:2])
-    a, b = (np.sqrt(np.square(d.reshape(sent.shape)[:h, :w]).reshape(h // 64, 64, w // 64, -1).mean((1, 3))) for d in (a, b))
-    moved, alike = float(a.mean()), float(np.corrcoef(a.ravel(), b.ravel())[0, 1])
-    return alike if abs(moved / b.mean() - 1) < (0.4 if own_colours else 0.2) else 0.0, moved
+    loud = np.sqrt(np.square(d.reshape(sent.shape)[:h, :w]).reshape(h // 64, 64, w // 64, -1).mean((1, 3)))
+    room = painter.allowance(painter.working_copy(sent)) * more * 255
+    room = torch.nn.functional.interpolate(room, size=sent.shape[:2], mode="bilinear", align_corners=False)[0, 0].numpy()
+    most = room[:h, :w].reshape(h // 64, 64, w // 64, 64).mean((1, 3))
+    return float(np.corrcoef(loud.ravel(), most.ravel())[0, 1]), float(loud.mean()), float(most.mean())
 
 
 def check_photo(name, saved, more=1.0, own_colours=False):
-    alike, moved = same_as_python(name, saved, more, own_colours)
-    fine = alike > (0.5 if own_colours else 0.9) and moved > 0.3  # (Android 10 reads HEIC files in stronger colours: about 0.6 there; other noise would give 0)
-    check(f"{name}: has the noise the Python painter draws", fine, f"{100 * alike:.1f} in 100 alike, {moved:.1f} steps on average")
+    alike, loud, most = noise_in(name, saved, more, own_colours)
+    fine = alike > (0.5 if own_colours else 0.8) and 0.3 * most < loud < 1.1 * most
+    check(f"{name}: has the noise, louder where the photo hides it", fine, f"{100 * alike:.1f} in 100 alike, {loud:.1f} steps on average, at most {most:.1f}")
     if own_colours or not fine:  # to be looked at (the photos are made up)
         Image.open(pull(saved)).crop((0, 0, 1400, 1400)).save(OUT / f"copy_of_{name.split('.')[0]}.png")
-    return moved
 
 
 def check_nothing_hidden(saved):
@@ -399,7 +398,9 @@ def one_photo(api, folder):
         ask = wait(r"send you notifications", seconds=30)
         check("asks once whether it may send messages", ask)
         wait("^allow$").tap()
-    new = arrived(before, 1, 90)
+    wait("left$", seconds=EACH, id="status")
+    shot("one_working")
+    new = arrived(before, 1, EACH)
     check("a picked 12-megapixel photo is saved in Pictures/Cloak", len(new) == 1, f"{time.time() - began:.0f} s with all the tapping")
     wait("^Share the protected photo$", seconds=30)
     shot("one_done")
@@ -410,7 +411,7 @@ def one_photo(api, folder):
 
 
 def many_photos(api, folder):
-    sizes = {"many_1.jpg": (4000, 3000), "many_2.jpg": (3000, 4000), "many_3.jpg": (4032, 3024), "many_4.jpg": (3024, 4032), "many_5.jpg": (3840, 2160)}
+    sizes = {"many_1.jpg": (4000, 3000), "many_2.jpg": (3000, 4000), "many_3.jpg": (3840, 2160)}
     for i, (name, (w, h)) in enumerate(sizes.items()):
         make_photo(name, w, h, 10 + i)
         put_on_phone(name, folder)
@@ -419,8 +420,11 @@ def many_photos(api, folder):
     time.sleep(1.0)
     shot("working")
     home()  # people do not wait: the app is left while it works
-    new = arrived(before, len(sizes), 180)
-    check("five photos at once, with the app left behind: all are there", len(new) == len(sizes), new)
+    time.sleep(6)
+    note = notices()
+    check("the message says how far it is", "Photo 1 of 3" in note, note)
+    new = arrived(before, len(sizes), EACH * len(sizes))
+    check("three photos at once, with the app left behind: all are there", len(new) == len(sizes), new)
     time.sleep(2)
     note = notices()
     print(f"   {seconds_each(new):.1f} s for one 12-megapixel photo on this virtual phone", flush=True)
@@ -429,9 +433,9 @@ def many_photos(api, folder):
         check(f"{name} came back once", len(mine) == 1, mine)
         if mine:
             check_photo(name, mine[0])
-    check("and a message says so", "5 photos are protected" in note, note)
+    check("and a message says so", "3 photos are protected" in note, note)
     open_app()
-    wait("^Share the 5 protected photos$", seconds=30)
+    wait("^Share the 3 protected photos$", seconds=30)
     shot("many_done")
     sh(f"rm /sdcard/Pictures/Cloak/{new[0]}")  # thrown away in the gallery
     sh(f"content call --uri content://media/external/file --method scan_file --arg /storage/emulated/0/Pictures/Cloak/{new[0]}", check=False)
@@ -450,7 +454,7 @@ def shared_from_another_app(api):
         put_on_phone(name, "Download")
     before = gallery()
     share_from_files(["share_1.jpg", "share_2.jpg"])
-    new = arrived(before, 2, 90)
+    new = arrived(before, 2, EACH * 2)
     sizes = sorted(Image.open(pull(n)).size for n in new)
     check("two photos shared from the phone's file app are protected", sizes == [(1700, 2300), (2200, 1700)], sizes)
 
@@ -463,7 +467,7 @@ def odd_photos(api, folder):
     put_on_phone("tiny.png", folder)
     before = gallery()
     choose(["tiny.png"], api)
-    new = arrived(before, 1, 60)
+    new = arrived(before, 1, EACH)
     check("a tiny see-through picture comes back larger", len(new) == 1 and Image.open(pull(new[0])).size == (1024, 819), Image.open(pull(new[0])).size if new else "nothing")
     try:  # as many phones save their photos today
         import pillow_heif
@@ -473,7 +477,7 @@ def odd_photos(api, folder):
         put_on_phone("photo.heic", folder)
         before = gallery()
         choose(["photo.heic"], api)
-        new = arrived(before, 1, 60)
+        new = arrived(before, 1, EACH)
         check("a HEIC photo comes back as a JPEG", len(new) == 1 and Image.open(pull(new[0])).size == (3000, 2000), new)
         if new:
             check_photo("photo.heic", new[0], own_colours=True)
@@ -483,7 +487,7 @@ def odd_photos(api, folder):
     put_on_phone("huge.jpg", folder)
     before = gallery()
     choose(["huge.jpg"], api)
-    new = arrived(before, 1, 120)
+    new = arrived(before, 1, EACH + 60)
     check("a 48-megapixel photo comes back at 4096", len(new) == 1 and Image.open(pull(new[0])).size == (4096, 3072), Image.open(pull(new[0])).size if new else "nothing")
     share_into_app(999999)
     scroll(False)
@@ -494,17 +498,74 @@ def odd_photos(api, folder):
 def strength(api, folder):
     open_app()
     scroll(False)
-    moved = {}
-    for name, more in (("strong", 1.4), ("gentle", 0.7), ("normal", 1.0)):
+    found, took = {}, {}
+    for name, more in (("strong", 1.0), ("gentle", 0.7), ("normal", 1.0)):
         wait(id=name, scrolling=True).tap()
         make_photo("again.jpg", 1600, 1200, 40)
         put_on_phone("again.jpg", folder)
         before = gallery()
         choose(["again.jpg"], api)
-        new = arrived(before, 1, 60)
-        moved[name] = same_as_python("again.jpg", new[0], more) if new else (0, 0)
-    check("strong is louder than normal, gentle softer, as Python says", all(a > 0.9 for a, _ in moved.values()) and moved["strong"][1] > moved["normal"][1] > moved["gentle"][1],
-          {k: f"{100 * a:.0f} alike, {m:.1f} steps" for k, (a, m) in moved.items()})
+        began = time.time()
+        new = arrived(before, 1, EACH * 5)
+        found[name], took[name] = noise_in("again.jpg", new[0], more) if new else (0, 0, 0), time.time() - began
+    said = {k: f"{100 * a:.0f} alike, {m:.1f} steps, {took[k]:.0f} s" for k, (a, m, _) in found.items()}
+    check("gentle is softer, strong works longer", all(a > 0.8 for a, _, _ in found.values()) and found["gentle"][1] < 0.85 * found["normal"][1] and took["strong"] > 1.7 * took["normal"], said)
+
+
+def enough(api, folder):
+    """Stop: what is left stays undone, and afterwards everything works as before."""
+    for i in (1, 2):
+        make_photo(f"stop_{i}.jpg", 2400, 1800, 80 + i)
+        put_on_phone(f"stop_{i}.jpg", folder)
+    before = gallery()
+    choose(["stop_1.jpg", "stop_2.jpg"], api)
+    scroll(False)
+    wait("^Stop$", seconds=40).tap()
+    check("the Stop button leaves the rest undone and says so", wait(r"Stopped\. 2 photos not protected", seconds=40))
+    shot("stopped")
+    time.sleep(3)
+    check("nothing half-done is left behind", gallery() == before)
+    choose(["stop_1.jpg", "stop_2.jpg"], api)
+    time.sleep(4)
+    home()
+    sh("cmd statusbar expand-notifications", check=False)
+    time.sleep(2)
+    shot("message")
+    button = look("^Stop$")
+    if button is None:  # (the message may be folded up)
+        for n in screen():
+            if re.search("Protecting your photos", n.text):
+                sh(f"input swipe {n.middle[0]} {n.middle[1]} {n.middle[0]} {n.middle[1] + 500} 300")
+                time.sleep(1.5)
+                break
+        button = look("^Stop$")
+    if button:
+        button.tap()
+        time.sleep(12)
+    sh("cmd statusbar collapse", check=False)
+    check("so does the one in the message", button is not None and gallery() == before and "Protecting your photos" not in notices(), notices())
+
+
+def a_person(api, folder):
+    """A real photo of somebody, protected on this phone: the AIs are asked about it afterwards (painter_exam.py, given=).
+    It is made as large as there, and no picture is taken of the screen from here on: the photo stays on this machine."""
+    global shot
+    photo = os.environ.get("PERSON", "")
+    if not photo:
+        return
+    shot = lambda name: None  # noqa: E731
+    img = Image.open(photo).convert("RGB")
+    scale = 4000 / max(img.size)
+    img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS).save(WORK / "person.jpg", quality=95)
+    put_on_phone("person.jpg", folder)
+    before = gallery()
+    choose(["person.jpg"], api)
+    new = arrived(before, 1, EACH)
+    check("a photo of a person is protected", len(new) == 1, new)
+    if new:
+        check_photo("person.jpg", new[0])
+        (OUT / "person").mkdir(exist_ok=True)
+        (OUT / "person" / "after.jpg").write_bytes(pull(new[0]).read_bytes())
 
 
 def notices():
@@ -516,6 +577,13 @@ def notices():
         elif mine and re.search(r"android\.(title|text)=", line):
             found.append(re.sub(r"^.*?=\w*\s*\(?|\)$", "", line.strip()))
     return " | ".join(found)
+
+
+def charger(on):
+    """Puts the charger in or pulls it out. (Nearly full: only then a phone counts as charging at once.)"""
+    sh("dumpsys battery set level 95")
+    sh("dumpsys battery set ac 1; dumpsys battery set status 2" if on else "dumpsys battery unplug; dumpsys battery set status 3")
+    time.sleep(2)
 
 
 def clear_notices():
@@ -547,11 +615,14 @@ def by_itself(api):
     time.sleep(2)
     shot("by_itself")
     check("with the right it is on", wait(id="by_itself", scrolling=True).checked)
+    charger(False)
     make_photo("cam_1.jpg", 4000, 3000, 50, sideways=False)
     before = gallery()
     put_on_phone("cam_1.jpg", "DCIM/Camera")
     first = digest("DCIM/Camera/cam_1.jpg")
-    new = arrived(before, 1, 120)
+    check("without the charger new camera photos wait", arrived(before, 1, 45) == [])
+    charger(True)
+    new = arrived(before, 1, 60 + EACH)
     check("a new camera photo is protected by itself", len(new) == 1, new)
     if new:
         check_photo("cam_1.jpg", new[0])
@@ -560,18 +631,28 @@ def by_itself(api):
     clear_notices()
     check("(the old message is gone)", "protected" not in notices(), notices())
     before = gallery()
-    for i in (2, 3, 4):
+    for i in (2, 3):
         make_photo(f"cam_{i}.jpg", 3000 + 100 * i, 2400, 50 + i)
         put_on_phone(f"cam_{i}.jpg", "DCIM/Camera")
     make_photo("not_camera.jpg", 1500, 1100, 60)
     put_on_phone("not_camera.jpg", "Pictures")
-    new = arrived(before, 3, 150)
+    new = arrived(before, 2, 60 + 2 * EACH)
     time.sleep(8)
     new = [n for n in gallery() if n not in before]
     sizes = sorted(Image.open(pull(n)).size[0] for n in new)
-    check("with the app closed, three more are protected too, each once, and nothing else", sizes == [3200, 3300, 3400], sizes)
+    check("with the app closed, two more are protected too, each once, and nothing else", sizes == [3200, 3300], sizes)
     note = notices()
-    check("a message says so", re.search(r"[123] photos? (is|are) protected", note), note)
+    check("a message says so", re.search(r"[12] photos? (is|are) protected", note), note)
+    # the charger is pulled in the middle of a photo: it stops at once, and goes on when the charger is back
+    before = gallery()
+    make_photo("cam_4.jpg", 3400, 2400, 54)
+    put_on_phone("cam_4.jpg", "DCIM/Camera")
+    time.sleep(8)
+    charger(False)
+    check("without the charger it stops", arrived(before, 1, 40) == [])
+    charger(True)
+    new = arrived(before, 1, 120 + EACH)
+    check("and goes on when it is back", [Image.open(pull(n)).size[0] for n in new] == [3400], new)
     # a photo that cannot be read: tried again a few times, then said in words; the ones after it are not held up
     (WORK / "cam_broken.jpg").write_bytes((WORK / "cam_2.jpg").read_bytes()[:3000])
     put_on_phone("cam_broken.jpg", "DCIM/Camera")
@@ -580,7 +661,7 @@ def by_itself(api):
         time.sleep(12)
         make_photo(f"cam_{i}.jpg", 1000 + 100 * i, 1300, 60 + i)
         put_on_phone(f"cam_{i}.jpg", "DCIM/Camera")
-        arrived(before, i - 6, 60)
+        arrived(before, i - 6, EACH)
     new = [n for n in gallery() if n not in before]
     note = notices()
     sizes = sorted(Image.open(pull(n)).size[0] for n in new)
@@ -603,12 +684,12 @@ def bin_and_back(api):
     before = gallery()
     make_photo("cam_10.jpg", 2010, 1300, 71)
     put_on_phone("cam_10.jpg", "DCIM/Camera")
-    arrived(before, 1, 60)
+    arrived(before, 1, EACH)
     sh(f"content update --uri {photos}/{number} --bind is_trashed:i:0", check=False)
     time.sleep(12)
     make_photo("cam_11.jpg", 2110, 1300, 72)
     put_on_phone("cam_11.jpg", "DCIM/Camera")
-    arrived(before, 2, 60)
+    arrived(before, 2, EACH)
     time.sleep(8)
     sizes = sorted(Image.open(pull(n)).size[0] for n in gallery() if n not in before)
     check("a photo brought back from the bin is not done twice", sizes == [2010, 2110], sizes)
@@ -635,7 +716,7 @@ def full_phone(api):
     finally:
         sh("rm -f /data/local/tmp/fill", check=False)
     open_app()
-    new = arrived(before, 1, 90)
+    new = arrived(before, 1, 30 + EACH)
     check("with room again the photo is protected", [Image.open(pull(n)).size for n in new] == [(4000, 3000)], new)
     time.sleep(3)
     check("and the message is gone", "New photos are not protected yet" not in notices())
@@ -657,7 +738,7 @@ def after_restart(api):
     before = gallery()
     make_photo("cam_5.jpg", 2800, 2100, 55)
     put_on_phone("cam_5.jpg", "DCIM/Camera")
-    new = arrived(before, 1, 180)
+    new = arrived(before, 1, 180 + EACH)
     check("after the phone was restarted, camera photos are still protected", [Image.open(pull(n)).size for n in new] == [(2800, 2100)], new)
     open_app()
     scroll(True)
@@ -673,7 +754,7 @@ def buttons(api):
     number = put_on_phone("cam_1.jpg", "DCIM/Camera")
     before = gallery()
     share_into_app(number)
-    new = arrived(before, 1, 60)
+    new = arrived(before, 1, EACH)
     check("Share -> Cloak protects the photo", len(new) == 1, new)
     scroll(False)
     wait("^Share the protected photo$", seconds=30, scrolling=True).tap()
@@ -770,7 +851,7 @@ def update(api, folder):
         make_photo("updated.jpg", 1800, 1300, 70)
         put_on_phone("updated.jpg", folder)
         choose(["updated.jpg"], api)
-        end = time.time() + 60
+        end = time.time() + EACH
         while not [n for n in gallery() if n not in before] and time.time() < end:
             if look("^allow$"):  # it asks about messages once more after a fresh install
                 look("^allow$").tap()
@@ -819,6 +900,7 @@ def main():
     part(shared_from_another_app, api)
     part(odd_photos, api, folder)
     part(strength, api, folder)
+    part(enough, api, folder)
     part(by_itself, api)
     part(bin_and_back, api)
     part(full_phone, api)
@@ -829,6 +911,7 @@ def main():
     if BEFORE:
         part(update, api, folder)
         part(never_crashed, "nor after the update", "phone_log_update.txt")
+    part(a_person, api, folder)
     good = sum(c["ok"] for c in checks)
     (OUT / "results.json").write_text(json.dumps(checks, indent=1), encoding="utf-8")
     print(f"\n{good} of {len(checks)} checks passed")

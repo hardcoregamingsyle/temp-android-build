@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds out/cloak.apk with the Android SDK and NDK tools only. Needs JAVA_HOME, ANDROID_SDK (with
-# build-tools 35 or newer) and ANDROID_NDK, and the network in assets/painter.bin
-# (engine/tests/painter_export.py writes it).
+# build-tools 35 or newer) and ANDROID_NDK, the small AIs in assets/looks (engine/tests/spot_export.py
+# writes them, recipe.txt says how they are used), and ONNX Runtime for Android, which does their
+# sums, unpacked in the folder ort (ci/ort_android.sh fetches it).
 set -euo pipefail
 
 die() { echo "STOPPED: $*" >&2; exit 1; }
@@ -21,7 +22,29 @@ export JAVA_HOME="$(win "$JAVA_HOME")"
 # Work inside the app folder with short relative paths, so spaces in folder names do no harm.
 cd "$(dirname "$0")"
 
-[ -f assets/painter.bin ] || die "assets/painter.bin is missing: the network that draws the noise."
+[ -f assets/looks/recipe.txt ] || die "assets/looks is missing: the small AIs that the noise is made against."
+for ai in $(tr ';' '\n' < assets/looks/recipe.txt | sed -n 's/^ais=//p' | tr '+' ' '); do
+    [ -f "assets/looks/look_$ai.onnx" ] || die "assets/looks/look_$ai.onnx is missing."
+done
+[ -f ort/headers/onnxruntime_c_api.h ] || die "ONNX Runtime is missing (folder ort)."
+credit() { # the AIs inside, by the names of their makers
+    for ai in $(tr ';' '\n' < assets/looks/recipe.txt | sed -n 's/^ais=//p' | tr '+' ' '); do
+        case "$ai" in
+            mobilesam) echo "MobileSAM, by Chaoning Zhang and others (github.com/ChaoningZhang/MobileSAM)";;
+            efficientsam) echo "EfficientSAM, by Yunyang Xiong and others (github.com/yformer/EfficientSAM)";;
+            sam2) echo "SAM 2.1 tiny, by Meta (github.com/facebookresearch/sam2)";;
+            efficientvit) echo "EfficientViT-SAM, by Han Cai and others (github.com/mit-han-lab/efficientvit)";;
+            u2netp) echo "U-2-Net, small, by Xuebin Qin and others (github.com/xuebinqin/U-2-Net)";;
+            modnet) echo "MODNet, by Zhanghan Ke and others (github.com/ZHKKKe/MODNet)";;
+            g_selfie) echo "MediaPipe Selfie Segmentation, by Google (github.com/google-ai-edge/mediapipe)";;
+            pphumanseg) echo "PP-HumanSeg, by Baidu (github.com/PaddlePaddle/PaddleSeg)";;
+            *) die "Who made $ai, and under which licence? Add it to build.sh.";;
+        esac
+    done
+}
+credit > out.names
+awk '/^@@AIS@@$/ { while ((getline line < "out.names") > 0) print line "\n"; next } { print }' licences.txt > assets/licences.txt
+rm out.names
 [ -x "$JDK/bin/javac" ] || [ -f "$JDK/bin/javac.exe" ] || die "No javac found in JAVA_HOME."
 [ -d "$SDK/build-tools" ] || die "No build-tools folder in ANDROID_SDK."
 VERSION="$(ls -1 "$SDK/build-tools" | sort -V | tail -n 1)"
@@ -63,9 +86,10 @@ fi
 
 echo "0/5 C"
 native() {
-    "$CC" --target="$2" -O3 -ffp-contract=fast -fvisibility=hidden -Wall -Wextra -Werror -shared -fPIC \
-        -Wl,-soname,libpainter.so -Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,--no-undefined -s \
-        native/painter.c native/bridge.c -ljnigraphics -lm -o "out/lib/$1/libpainter.so"
+    cp "ort/jni/$1/libonnxruntime.so" "out/lib/$1/"
+    "$CC" --target="$2" -std=gnu11 -O3 -ffp-contract=fast -fno-math-errno -fvisibility=hidden -Wall -Wextra -Werror -shared -fPIC \
+        -Wl,-soname,libspot.so -Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,--no-undefined -s -Iort/headers \
+        native/spot.c native/bridge.c "ort/jni/$1/libonnxruntime.so" -landroid -ljnigraphics -lm -o "out/lib/$1/libspot.so"
 }
 native arm64-v8a aarch64-linux-android29
 native armeabi-v7a armv7a-linux-androideabi29
@@ -74,7 +98,7 @@ native x86_64 x86_64-linux-android29
 echo "1/5 resources"
 "$AAPT2" compile --dir res -o out/res.zip
 "$AAPT2" link -o out/unsigned.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
-    -A assets --java out/gen out/res.zip
+    -A assets -0 onnx --java out/gen out/res.zip  # (the AIs are not squeezed: the phone reads them where they lie)
 
 echo "2/5 Java"
 "$JDK/bin/javac" -Xlint:-options -encoding UTF-8 -source 8 -target 8 \

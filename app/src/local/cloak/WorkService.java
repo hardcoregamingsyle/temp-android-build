@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -20,6 +21,7 @@ import java.util.concurrent.Executors;
  * phone lets it finish when the app is left.
  */
 public final class WorkService extends Service {
+    static final String STOP = "local.cloak.STOP";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService HAND = Executors.newSingleThreadExecutor();
 
@@ -27,9 +29,16 @@ public final class WorkService extends Service {
     private static int all;
     private static int over;
     private static int failed;
+    private static float part; // how much of the photo in hand is done
+    private static float begunAt; // how many photos were done when the clock was started
+    private static long clock; // 0 = not running: getting ready takes no share of a photo
     private static String problem = "";
     private static final List<Uri> made = new ArrayList<Uri>();
     private static Runnable listener;
+
+    // Photos come in batches; all up to this one are to be left undone, because somebody said stop.
+    private static volatile int stopped;
+    private static int batch;
 
     private int latest;
 
@@ -47,6 +56,21 @@ public final class WorkService extends Service {
 
     static int over() {
         return over;
+    }
+
+    /** How much is done of everything, of 1000. */
+    static int steps() {
+        return all == 0 ? 0 : Math.round(1000 * Math.min(1, (over + part) / all));
+    }
+
+    /** About how long it still takes, in words; nothing while that cannot be told yet. */
+    static String left() {
+        float done = over + part - begunAt;
+        long time = clock == 0 ? 0 : SystemClock.elapsedRealtime() - clock;
+        if (stopping() || time < 4000 || done <= 0) {
+            return "";
+        }
+        return Words.left(Math.round(time / 1000.0 * (all - over - part) / done));
     }
 
     /** What went wrong, or nothing. */
@@ -71,8 +95,20 @@ public final class WorkService extends Service {
         });
     }
 
+    /** Leaves the rest undone. Main thread. */
+    static void stop() {
+        if (busy()) {
+            stopped = batch;
+            changed();
+        }
+    }
+
+    static boolean stopping() {
+        return busy() && stopped == batch;
+    }
+
     /** Main thread, while the app is on the screen. */
-    static void start(Context context, List<Uri> photos, float strength) {
+    static void start(Context context, List<Uri> photos, Strength strength) {
         if (photos.isEmpty()) {
             return;
         }
@@ -80,11 +116,14 @@ public final class WorkService extends Service {
             all = 0;
             over = 0;
             failed = 0;
+            part = 0;
+            clock = 0;
             problem = "";
             made.clear();
         }
         Intent intent = new Intent(context, WorkService.class);
-        intent.putExtra("strength", strength);
+        intent.putExtra("strength", strength.name());
+        intent.putExtra("batch", batch + 1);
         ClipData clip = ClipData.newRawUri("photos", photos.get(0));
         for (int i = 1; i < photos.size(); i++) {
             clip.addItem(new ClipData.Item(photos.get(i)));
@@ -101,6 +140,7 @@ public final class WorkService extends Service {
                 context.startForegroundService(intent);
             }
             all += photos.size();
+            batch++;
         } catch (RuntimeException e) {
             problem = "The phone did not let the work start. Open Cloak and try again.";
         }
@@ -109,8 +149,16 @@ public final class WorkService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && STOP.equals(intent.getAction())) { // the button in the message
+            stop();
+            if (!busy()) {
+                stopSelf(startId);
+            }
+            return START_NOT_STICKY;
+        }
         latest = startId;
-        startForeground(Notices.WORKING, Notices.working(this, over, Math.max(1, all)),
+        startForeground(Notices.WORKING,
+                Notices.working(this, over, Math.max(1, all), steps(), left()),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         ClipData clip = intent == null ? null : intent.getClipData();
         if (clip == null) {
@@ -118,26 +166,37 @@ public final class WorkService extends Service {
             return START_NOT_STICKY;
         }
         final Context app = getApplicationContext();
-        final float strength = intent.getFloatExtra("strength", 1.0f);
+        final Strength strength = Strength.of(intent.getStringExtra("strength"));
+        final int mine = intent.getIntExtra("batch", 0);
         for (int i = 0; i < clip.getItemCount(); i++) {
             final Uri photo = clip.getItemAt(i).getUri();
             HAND.execute(new Runnable() {
                 @Override
                 public void run() {
-                    one(app, photo, strength);
+                    one(app, photo, strength, mine);
                 }
             });
         }
         return START_NOT_STICKY;
     }
 
-    private void one(Context app, Uri photo, float strength) {
+    private void one(Context app, Uri photo, Strength strength, final int mine) {
         Uri copy = null;
         String words = null;
         try {
-            copy = Photos.protect(app, photo, strength);
-            new Prefs(app).addMade(new Prefs.Made(copy.toString(),
-                    System.currentTimeMillis() / 1000));
+            if (mine > stopped) {
+                copy = Photos.protect(app, photo, strength, new Painter.Progress() {
+                    @Override
+                    public boolean stop(int done, int looks) {
+                        tell((float) done / looks);
+                        return mine <= stopped;
+                    }
+                });
+                new Prefs(app).addMade(new Prefs.Made(copy.toString(),
+                        System.currentTimeMillis() / 1000));
+            }
+        } catch (Painter.Stopped e) {
+            // As asked.
         } catch (Exception e) {
             words = PlainException.words(e);
         }
@@ -151,8 +210,26 @@ public final class WorkService extends Service {
         });
     }
 
+    /** So much of the photo in hand is done. Any thread. */
+    private void tell(final float share) {
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                part = share;
+                if (clock == 0) { // from the first look on
+                    clock = SystemClock.elapsedRealtime();
+                    begunAt = over + part;
+                }
+                Notices.show(WorkService.this, Notices.WORKING,
+                        Notices.working(WorkService.this, over, all, steps(), left()));
+                changed();
+            }
+        });
+    }
+
     private void finished(Uri copy, String trouble) {
         over++;
+        part = 0;
         if (copy != null) {
             made.add(copy);
         }
@@ -161,8 +238,12 @@ public final class WorkService extends Service {
             problem = trouble;
         }
         if (busy()) {
-            Notices.show(this, Notices.WORKING, Notices.working(this, over, all));
+            Notices.show(this, Notices.WORKING,
+                    Notices.working(this, over, all, steps(), left()));
         } else {
+            if (failed == 0 && made.size() < all) {
+                problem = "Stopped. " + Words.photos(all - made.size()) + " not protected.";
+            }
             HAND.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -182,6 +263,7 @@ public final class WorkService extends Service {
     /** Newer phones allow a few hours of this a day. */
     @Override
     public void onTimeout(int startId, int type) {
+        stopped = batch;
         stopSelf();
     }
 

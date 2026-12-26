@@ -12,6 +12,7 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
@@ -23,20 +24,23 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Protects new camera photos by themselves. The phone wakes this up when something new is in the
- * gallery; nothing runs in between.
+ * Protects new camera photos by themselves, while the phone charges: it is hard work, and the
+ * battery should not pay for it. The phone wakes this up when something new is in the gallery and
+ * the charger is in; nothing runs in between.
  */
 public final class NewPhotos extends JobService {
     private static final int JOB = 2;
     private static final Uri GALLERY = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
     private static final Object LOCK = new Object(); // one round at a time
     private static final int MOST_TRIES = 3;
-    private static final long LATER = 20 * 60 * 1000L; // what was left over is tried again then
+    private static final long LATER = 20 * 60 * 1000L; // what did not work is tried again then
+    private static final long SOON = 5 * 1000L; // the phone stops such work after ten minutes: go on
 
     // How a round ended.
     private static final int ALL_DONE = 0;
     private static final int SOME_LEFT = 1;
     private static final int NO_ROOM = 2;
+    private static final int CUT_SHORT = 3;
 
     private static volatile boolean working;
 
@@ -76,7 +80,8 @@ public final class NewPhotos extends JobService {
     }
 
     private static JobInfo.Builder job(Context context) {
-        return new JobInfo.Builder(JOB, new ComponentName(context, NewPhotos.class));
+        return new JobInfo.Builder(JOB, new ComponentName(context, NewPhotos.class))
+                .setRequiresCharging(true);
     }
 
     private static JobInfo.Builder watching(Context context) {
@@ -101,6 +106,11 @@ public final class NewPhotos extends JobService {
         if (!on(app)) {
             return false;
         }
+        if (!app.getSystemService(BatteryManager.class).isCharging()) {
+            // The time was up for what was left over. It waits for the charger now.
+            schedule(app, job(app).setMinimumLatency(SOON));
+            return false;
+        }
         stop = false;
         new Thread(new Runnable() {
             @Override
@@ -113,7 +123,8 @@ public final class NewPhotos extends JobService {
                     // taken meanwhile is missed. What is left over does not wait for the next one.
                     // Without room nothing is watched: every vain try to save would wake it again.
                     if (on(app)) {
-                        schedule(app, end == NO_ROOM ? job(app).setMinimumLatency(LATER)
+                        schedule(app, end == CUT_SHORT ? job(app).setMinimumLatency(SOON)
+                                : end == NO_ROOM ? job(app).setMinimumLatency(LATER)
                                 : end == SOME_LEFT ? watching(app).setOverrideDeadline(LATER)
                                 : watching(app));
                     } else {
@@ -127,7 +138,7 @@ public final class NewPhotos extends JobService {
 
     @Override
     public boolean onStopJob(JobParameters params) {
-        stop = true; // after the photo it is working on
+        stop = true; // at the next look; the photo it is working on is begun anew later
         return true; // go on later, should the app be gone before it can say so itself
     }
 
@@ -135,7 +146,13 @@ public final class NewPhotos extends JobService {
     private int round(Context app) {
         synchronized (LOCK) {
             working = true;
-            Prefs prefs = new Prefs(app);
+            final Prefs prefs = new Prefs(app);
+            Painter.Progress progress = new Painter.Progress() {
+                @Override
+                public boolean stop(int over, int looks) {
+                    return stop || prefs.since() == 0;
+                }
+            };
             int done = 0;
             int failed = 0;
             String problem = "";
@@ -155,7 +172,7 @@ public final class NewPhotos extends JobService {
                             continue;
                         }
                         if (stop || prefs.since() == 0) {
-                            return SOME_LEFT;
+                            return CUT_SHORT;
                         }
                         fresh = true;
                         Uri photo = ContentUris.withAppendedId(GALLERY, id);
@@ -165,11 +182,14 @@ public final class NewPhotos extends JobService {
                         boolean fine = false;
                         if (tries <= MOST_TRIES) {
                             try {
-                                Uri copy = Photos.protect(app, photo, prefs.loudness());
+                                Uri copy = Photos.protect(app, photo, prefs.strength(), progress);
                                 prefs.addMade(new Prefs.Made(copy.toString(),
                                         System.currentTimeMillis() / 1000));
                                 fine = true;
                                 done++;
+                            } catch (Painter.Stopped e) {
+                                prefs.forgetTries(id);
+                                return CUT_SHORT;
                             } catch (Exception e) {
                                 words = PlainException.words(e);
                                 if (e instanceof PlainException && ((PlainException) e).full) {

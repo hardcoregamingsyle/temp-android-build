@@ -34,6 +34,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -48,9 +49,9 @@ public class MainActivity extends Activity {
     private static final int PICK = 1;
     private static final int ASK_NOTIFY = 2;
     private static final int ASK_GALLERY = 3;
-    private static final int MOST_AT_ONCE = 500; // more names than this do not fit in one message
+    private static final int MOST_AT_ONCE = 100; // that is already hours of work
 
-    private final ExecutorService painter = Executors.newSingleThreadExecutor();
+    private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Map<String, Bitmap> small = new HashMap<String, Bitmap>();
     private final Set<String> gone = new HashSet<String>(); // no longer in the gallery
 
@@ -107,7 +108,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        painter.shutdown();
+        loader.shutdown();
         super.onDestroy();
     }
 
@@ -131,6 +132,12 @@ public class MainActivity extends Activity {
                 pickPhotos();
             }
         });
+        findViewById(R.id.stop).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                WorkService.stop();
+            }
+        });
         findViewById(R.id.share_new).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -147,15 +154,25 @@ public class MainActivity extends Activity {
                         .show();
             }
         });
+        findViewById(R.id.licences).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    message(Painter.text(MainActivity.this, "licences.txt"));
+                } catch (IOException ignored) {
+                    // It is one of the app's own files: always there.
+                }
+            }
+        });
         RadioGroup strengths = findViewById(R.id.strengths);
-        String strength = prefs.strength();
-        strengths.check("gentle".equals(strength) ? R.id.gentle
-                : "strong".equals(strength) ? R.id.strong : R.id.normal);
+        Strength strength = prefs.strength();
+        strengths.check(strength == Strength.GENTLE ? R.id.gentle
+                : strength == Strength.STRONG ? R.id.strong : R.id.normal);
         strengths.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(RadioGroup group, int id) {
-                prefs.setStrength(id == R.id.gentle ? "gentle"
-                        : id == R.id.strong ? "strong" : "normal");
+                prefs.setStrength(id == R.id.gentle ? Strength.GENTLE
+                        : id == R.id.strong ? Strength.STRONG : Strength.NORMAL);
             }
         });
         Switch byItself = findViewById(R.id.by_itself);
@@ -213,8 +230,13 @@ public class MainActivity extends Activity {
     private void render() {
         boolean busy = WorkService.busy();
         StringBuilder status = new StringBuilder();
-        if (busy) {
-            status.append(Words.progress(WorkService.over(), WorkService.all()));
+        if (WorkService.stopping()) {
+            status.append("Stopping");
+        } else if (busy) {
+            String left = WorkService.left();
+            status.append(Words.progress(WorkService.over(), WorkService.all()))
+                    .append(left.length() == 0 ? "" : ", ").append(left)
+                    .append("\nYou can leave the app meanwhile.");
         }
         if (WorkService.problem().length() > 0) {
             status.append(status.length() > 0 ? "\n" : "").append(WorkService.problem());
@@ -224,8 +246,9 @@ public class MainActivity extends Activity {
         line.setVisibility(status.length() == 0 ? View.GONE : View.VISIBLE);
         ProgressBar bar = findViewById(R.id.bar);
         bar.setVisibility(busy ? View.VISIBLE : View.GONE);
-        bar.setMax(Math.max(1, WorkService.all()));
-        bar.setProgress(WorkService.over());
+        bar.setProgress(WorkService.steps());
+        findViewById(R.id.stop).setVisibility(
+                busy && !WorkService.stopping() ? View.VISIBLE : View.GONE);
 
         int fresh = WorkService.made().size();
         Button shareNew = findViewById(R.id.share_new);
@@ -273,7 +296,7 @@ public class MainActivity extends Activity {
         if (ready != null) {
             picture.setImageBitmap(ready);
         } else {
-            painter.execute(new Runnable() {
+            loader.execute(new Runnable() {
                 @Override
                 public void run() {
                     Bitmap loaded = null;
@@ -456,7 +479,7 @@ public class MainActivity extends Activity {
             photos = photos.subList(0, MOST_AT_ONCE);
             message("Only the first " + MOST_AT_ONCE + " photos were taken. Pick the rest again later.");
         }
-        WorkService.start(this, photos, prefs.loudness());
+        WorkService.start(this, photos, prefs.strength());
         askForMessages();
     }
 

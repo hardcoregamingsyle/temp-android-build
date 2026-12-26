@@ -4,12 +4,9 @@ name: apk
 on:
   workflow_dispatch:
     inputs:
-      painter_run:
-        description: 'number of a run of "fast" whose painter goes into the app (empty: random numbers, good enough to try the app itself)'
+      looks:
+        description: 'so many looks at a photo instead of what app/recipe.txt says: a few are enough to try the app itself'
         default: ''
-      painter:
-        description: 'its name there'
-        default: 'base4'
       signed:
         description: '1: test the file signed on the laptop (signed/cloak.apk), and the update from signed/before.apk'
         default: ''
@@ -30,34 +27,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: ./.github/actions/ready
         with:
-          python-version: "3.11"
-      - run: |
-          pip install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95
-      - name: The painter
-        if: inputs.painter_run != ''
-        uses: actions/download-artifact@v8
-        with:
-          name: painter-${{ inputs.painter }}
-          path: made
-          run-id: ${{ inputs.painter_run }}
-          github-token: ${{ github.token }}
-      - name: Its numbers, as the phone reads them
+          people: true
+          crowd: true
+      - name: The small AIs, as the phone reads them
         run: |
-          mkdir -p app/assets
-          if [ -f made/painter.pt ]; then python engine/tests/painter_export.py made/painter.pt app/assets/painter.bin
-          else python - <<'E'
-          import sys; sys.path[:0] = ["engine", "engine/tests"]
-          import torch, painter_export
-          from cloak import painter
-          torch.manual_seed(5); net = painter.Painter(skin=64, mix=32)
-          with torch.no_grad():
-              net.leave.weight.normal_(0, 0.02); net.wall.normal_(0, 1); net.skin.normal_(0, 0.7)
-          print("random numbers:", painter_export.write(net, "app/assets/painter.bin"), "bytes")
-          E
-          fi
+          mkdir -p app/assets/looks
+          tr -d '\r\n' < app/recipe.txt > app/assets/looks/recipe.txt
+          if [ -n "$LOOKS" ]; then sed -i "s/looks=[0-9]*/looks=$((LOOKS))/" app/assets/looks/recipe.txt; fi
+          cat app/assets/looks/recipe.txt; echo
+          cd engine && python -u tests/spot_export.py ../app/assets/looks "$(tr ';' '\n' < ../app/recipe.txt | sed -n 's/^ais=//p' | tr -d '\r' | tr '+' ',')"
+        env:
+          LOOKS: ${{ inputs.looks }}
+          PYTHONWARNINGS: ignore
+      - name: What does their sums
+        run: bash ci/ort_android.sh
       - name: Build the app
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64" ANDROID_SDK="$ANDROID_HOME" ANDROID_NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
@@ -70,7 +55,7 @@ jobs:
           if "$BT/aapt2" dump badging app/out/cloak.apk | grep "permission.INTERNET"; then echo "it may use the internet: wrong"; exit 1; fi
           "$BT/zipalign" -c -P 16 4 app/out/cloak.apk
           echo "the C code lies where 16 KB phones want it"
-          for f in app/out/lib/*/libpainter.so; do echo "$f"; readelf -lW "$f" | grep LOAD | awk '{print $NF}' | sort -u; done
+          for f in app/out/lib/*/*.so; do echo "$f"; readelf -lW "$f" | grep LOAD | awk '{print $NF}' | sort -u; done
           ls -l app/out/*.apk app/out/lib/*/*.so
       - uses: actions/upload-artifact@v7
         with:
@@ -83,7 +68,7 @@ jobs:
   phone:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -99,12 +84,11 @@ jobs:
         with:
           name: apk
           path: apk
-      - uses: actions/setup-python@v7
+      - uses: ./.github/actions/ready
         with:
-          python-version: "3.11"
-      - run: |
-          pip install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95 pillow-heif==1.9.0
+          people: true
+          crowd: true
+      - run: pip install --quiet pillow-heif==1.9.0
       - name: Which app file is tested
         run: |
           if [ "$SIGNED" = "1" ]; then # the one signed on the laptop is the one people install
@@ -139,8 +123,23 @@ jobs:
           done
           adb shell getprop sys.boot_completed | grep -q 1 || { tail -n 30 emulator.txt; exit 1; }
           sleep 15
+      - name: A photo of a person
+        run: |
+          python3 -I ci/get_practice.py exam exam 1
+          cd engine && python -u tests/painter_masks.py ../exam threads=4
+          echo "PERSON=$(ls "$PWD"/../exam/*.jpg | head -n 1)" >> "$GITHUB_ENV"
       - name: Use the app like a person would
         run: python test/phone_test.py apk/cloak.apk seen
+        env:
+          PYTHONWARNINGS: ignore
+      - name: Do the AIs still find the person the app has protected on the virtual phone?
+        if: always() && env.PERSON != ''
+        run: |
+          adb emu kill || true
+          AIS=$(unzip -p apk/cloak.apk assets/looks/recipe.txt | tr ';' '\n' | sed -n 's/^ais=//p')
+          bash ci/spot_lib.sh
+          mkdir -p looks && unzip -q -j apk/cloak.apk 'assets/looks/*.onnx' -d looks
+          cd engine && python -u tests/painter_exam.py ../exam ../out "painters=phone:given=../seen/person/after.jpg;ais=$AIS,here:c=../libspot.so;in=../looks;$(unzip -p ../apk/cloak.apk assets/looks/recipe.txt)" photos=1 travels=nothing,app_upload threads=4
         env:
           PYTHONWARNINGS: ignore
       - uses: actions/upload-artifact@v7

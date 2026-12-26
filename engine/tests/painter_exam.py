@@ -4,6 +4,7 @@
                            [travels=a_b,c] [cutters=a,b] [finders=a,b|none] [met=a,b] [camera=4000] [threads=4]
 
 Several painters are asked about the same photos in one go; each gets its <out folder>/<name>.json.
+<name>:given=<picture>;ais=mobilesam asks about one copy made elsewhere (by the app on a virtual phone), of the first photo.
 Instead of a file a recipe for noise worked out on the spot can be given: <name>:ais=mobilesam;looks=16 (painter_spot.py), or
 <name>:c=../libspot.so;in=../looks;ais=mobilesam;looks=16 for the phone's own way to do it (spot_c.py).
 The folder holds photos with a map of their people (painter_masks.py). Each photo is treated as on
@@ -73,6 +74,19 @@ def on_the_phone(net, rgb, more, longest, seed):
     return (*both, float(10 * np.log10(255.0**2 / np.square(done.astype(np.float32) - big).mean())))
 
 
+class Given:
+    """A protected copy that was made elsewhere."""
+
+    def __init__(self, words):
+        self.file, ais = (w.split("=", 1)[1] for w in words.split(";"))
+        self.met = ais.split("+")
+
+    def paint(self, rgb, more, seed):
+        done = np.asarray(Image.open(self.file).convert("RGB"))
+        assert done.shape == rgb.shape, (done.shape, rgb.shape)
+        return done
+
+
 def match(mask, real):
     return float((mask & real).sum() / max(1, (mask | real).sum()))
 
@@ -99,7 +113,7 @@ def main():
     nets = {}
     for name, file in (word.split(":", 1) for word in how["painters"].split(",")):
         if "ais=" in file:
-            net = Engine(file, int(how["threads"])) if file.startswith("c=") else Spot(file)
+            net = Given(file) if file.startswith("given=") else Engine(file, int(how["threads"])) if file.startswith("c=") else Spot(file)
             nets[name] = net, {"practised": net.met, "spot": file}
         else:
             nets[name] = painter.load(file)

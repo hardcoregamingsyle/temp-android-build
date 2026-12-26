@@ -1,0 +1,1 @@
+ais=u2netp+mobilesam+efficientsam;looks=48;rate=0.4;blur=1;plain=0

@@ -21,6 +21,19 @@ final class Words {
         return "Photo " + Math.min(over + 1, all) + " of " + all;
     }
 
+    /** About how long it still takes; nothing while that cannot be told yet. */
+    static String left(long seconds) {
+        if (seconds < 0) {
+            return "";
+        }
+        if (seconds < 55) {
+            return "less than a minute left";
+        }
+        long minutes = Math.round(seconds / 60.0);
+        return minutes < 90 ? "about " + minutes + " min left"
+                : "about " + Math.round(minutes / 60.0) + " hours left";
+    }
+
     static String when(long seconds) {
         if (seconds <= 0) {
             return "Protected photo";
