@@ -4,7 +4,8 @@
                            [travels=a_b,c] [cutters=a,b] [finders=a,b|none] [met=a,b] [camera=4000] [threads=4]
 
 Several painters are asked about the same photos in one go; each gets its <out folder>/<name>.json.
-Instead of a file a recipe for noise worked out on the spot can be given: <name>:ais=mobilesam;looks=16 (painter_spot.py).
+Instead of a file a recipe for noise worked out on the spot can be given: <name>:ais=mobilesam;looks=16 (painter_spot.py), or
+<name>:c=../libspot.so;in=../looks;ais=mobilesam;looks=16 for the phone's own way to do it (spot_c.py).
 The folder holds photos with a map of their people (painter_masks.py). Each photo is treated as on
 the phone: at a camera's size (camera=, the longer side; these photos have to be enlarged for it)
 the noise is drawn and the copy saved as a JPEG of quality 95. Then photo and protected picture
@@ -40,6 +41,7 @@ sys.path.insert(0, str(HERE))
 import painter_train as P  # noqa: E402
 import run_real as R  # noqa: E402
 from painter_spot import Spot  # noqa: E402
+from spot_c import Engine  # noqa: E402
 from cloak import painter  # noqa: E402
 from cloak.real.judges import PHONE_FINDERS, judge  # noqa: E402
 from cloak.real.makers import standing  # noqa: E402
@@ -63,7 +65,7 @@ def on_the_phone(net, rgb, more, longest, seed):
     h, w = rgb.shape[:2]
     scale = longest / max(h, w)
     big = np.asarray(Image.fromarray(rgb).resize((round(w * scale), round(h * scale)), Image.LANCZOS)) if scale > 1 else rgb
-    done, both = net.paint(big, more, seed) if isinstance(net, Spot) else painter.paint(net, big, more, seed), []
+    done, both = net.paint(big, more, seed) if hasattr(net, "met") else painter.paint(net, big, more, seed), []
     for picture in (big, done):
         data = io.BytesIO()
         Image.fromarray(picture).save(data, "JPEG", quality=95, subsampling=2)
@@ -94,7 +96,13 @@ def main():
         raise SystemExit(__doc__)
     how.update(given)
     torch.set_num_threads(int(how["threads"]))
-    nets = {name: (Spot(file), {"practised": Spot(file).met, "spot": file}) if "ais=" in file else painter.load(file) for name, file in (word.split(":", 1) for word in how["painters"].split(","))}
+    nets = {}
+    for name, file in (word.split(":", 1) for word in how["painters"].split(",")):
+        if "ais=" in file:
+            net = Engine(file, int(how["threads"])) if file.startswith("c=") else Spot(file)
+            nets[name] = net, {"practised": net.met, "spot": file}
+        else:
+            nets[name] = painter.load(file)
     practised = {name: how["met"].split(",") if how["met"] else P.met(notes) for name, (_, notes) in nets.items()}
     names = sorted(n for f in folder.glob("kept_*.json") for n in json.loads(f.read_text()))[int(how["skip"]) :][: int(how["photos"])]
     travels, cutters = how["travels"].replace("_", " ").split(","), how["cutters"].split(",")
@@ -142,6 +150,8 @@ def main():
     for n, (_, notes) in nets.items():
         exam = {"painter": notes, "more": float(how["more"]), "met": practised[n], "camera": int(how["camera"]), "db": sizes[n], "photos": names, "rows": rows[n]}
         (out / f"{n}.json").write_text(json.dumps(exam))
+        if getattr(nets[n][0], "took", None):
+            print(f"\n{n}: {np.mean(nets[n][0].took):.0f} s a photo on this machine")
         print(f"\n{n}: ", end="")
         table(exam)
 

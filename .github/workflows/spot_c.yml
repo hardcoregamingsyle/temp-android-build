@@ -1,0 +1,81 @@
+name: spot in C
+
+# The phone's own way to work out the noise (app/native/spot.c): the looks of the small AIs are written down as files,
+# then the C code is built and tried on both kinds of processors, once more under the memory checker. Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      ais:
+        description: 'whose looks: any of mobilesam,efficientsam,sam2,efficientvit and the finders'
+        default: 'mobilesam,efficientsam,sam2,efficientvit,u2netp'
+      half:
+        description: 'half = weights in half precision (as in the app), whole = in full'
+        default: 'half'
+
+permissions:
+  contents: read
+
+env:
+  RUNNER_VERSION: 1.32.0  # ONNX Runtime
+
+jobs:
+  looks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - run: |
+          cd engine
+          python -u tests/spot_export.py ../looks "$AIS" check "$HALF"
+          cd .. && bash ci/spot_lib.sh -DSPOT_TEST && cd engine/tests
+          python -c "import spot_test; spot_test.like_torch(spot_test.library('../../libspot.so'))"
+        env:
+          AIS: ${{ inputs.ais }}
+          HALF: ${{ inputs.half }}
+          PYTHONWARNINGS: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: looks
+          path: looks/
+          retention-days: 3
+          compression-level: 0
+  engine:
+    needs: looks
+    name: engine (${{ matrix.on }})
+    runs-on: ${{ matrix.on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v8
+        with:
+          name: looks
+          path: looks
+      - name: The runner and the C code
+        run: bash ci/spot_lib.sh -DSPOT_TEST
+      - name: Try it
+        run: |
+          pip install --quiet numpy==2.4.6 pillow==13.0.0
+          lscpu | grep -E "Model name|^CPU\(s\)"
+          cd engine/tests && python -u spot_test.py ../../libspot.so ../../looks -
+      - name: Once more under the memory checker
+        run: |
+          SANE="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g -O1" OUT=spot_try bash ci/spot_lib.sh
+          echo "leak:libonnxruntime" > leaks.txt && export LSAN_OPTIONS=suppressions=leaks.txt
+          head -c 9000000 /dev/urandom > noise.bin
+          ./spot_try looks 3 2000 1500 noise.bin
+          ./spot_try looks 3 461 1024 noise.bin
+          ./spot_try looks 2 3000 700 noise.bin
+          ./spot_try looks 2 70 1000 noise.bin
