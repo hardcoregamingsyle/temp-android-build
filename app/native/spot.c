@@ -385,6 +385,12 @@ int spot_add(spot *s, const void *data, size_t size) {
     char *look = NULL, kind[16] = "";
     int fine = !bad(s, ort->CreateSessionOptions(&how)) && !bad(s, ort->DisablePerSessionThreads(how)) && !bad(s, ort->SetSessionGraphOptimizationLevel(how, ORT_ENABLE_ALL))
         && !bad(s, ort->AddSessionConfigEntry(how, "session.dynamic_block_base", "4")) /* a phone's hands are not equally quick: small shares */
+#ifdef SPOT_NO_ARENA /* (ways to need less memory, tried out in the check run) */
+        && !bad(s, ort->DisableCpuMemArena(how))
+#endif
+#ifdef SPOT_NO_PATTERN
+        && !bad(s, ort->DisableMemPattern(how))
+#endif
         && !bad(s, ort->CreateSessionFromArray(s->env, data, size, how, &e.net))
         && !bad(s, ort->SessionGetModelMetadata(e.net, &about)) && !bad(s, ort->ModelMetadataLookupCustomMetadataMap(about, s->store, "look", &look));
     if (fine && (!look || sscanf(look, "%15s %d", kind, &e.side) != 2 || e.side < 64 || e.side > 1024)) { snprintf(s->why, sizeof s->why, "this file is no look"); fine = 0; }
@@ -415,7 +421,7 @@ int spot_add(spot *s, const void *data, size_t size) {
 }
 
 int spot_read(const char *words, spot_recipe *how) {
-    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f, .guide = 0};
+    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f, .guide = 0, .fit = 0};
     while (*words) {
         char name[16];
         float v;
@@ -430,6 +436,7 @@ int spot_read(const char *words, spot_recipe *how) {
         else if (!strcmp(name, "blur")) how->blur = v;
         else if (!strcmp(name, "wide")) how->wide = v;
         else if (!strcmp(name, "guide")) how->guide = v > 0;
+        else if (!strcmp(name, "fit")) how->fit = v > 0;
         else if (strcmp(name, "asked") && strcmp(name, "scraps") && strcmp(name, "drown") && strcmp(name, "fdrown")) return 0;
         words += n + (words[n] == ';');
     }
@@ -511,6 +518,17 @@ static part cropped(const canvas *c, uint64_t *seed) {
 }
 
 /* where a piece of `n` pixels' width begins that has pixel p in it, in units */
+static float larger_than_a_piece(const canvas *c) {
+    int top = c->gh, bottom = -1, left = c->gw, right = -1;
+    for (int y = 0; y < c->gh; y++)
+        for (int x = 0; x < c->gw; x++)
+            if (c->who[y * c->gw + x]) { top = at_most(top, y); bottom = at_least(bottom, y); left = at_most(left, x); right = at_least(right, x); }
+    if (bottom < 0) return 1;
+    float high = (float)(bottom - top + 1) * (float)c->h / (float)c->gh, wide = (float)(right - left + 1) * (float)c->w / (float)c->gw;
+    float size = (high > wide ? high : wide) / (float)at_least(c->h, c->w);
+    return within((size - 0.5f) / 0.2f);
+}
+
 static int beginning(int n, int p, double unit, int side, uint64_t *seed) {
     int low = at_least((int)ceil((p - side + 1) / unit), 0), last = (int)floor((n - side) / unit + 1e-6), high = at_most(last, (int)floor(p / unit));
     return high >= low ? low + below(seed, high - low + 1) : at_least(at_most(low, last), 0);
@@ -1081,12 +1099,13 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
         if (answer != SPOT_FINE) goto out;
         if (told && told(who, 0, how->looks)) { answer = SPOT_STOPPED; goto out; }
     }
+    float wide = how->fit ? how->wide * larger_than_a_piece(&c) : how->wide;
     int first = how->guide && s->count > 1, together = at_most(how->together, how->looks), steps = how->looks / together;
     for (int step = 0; step < steps; step++) {
         for (int k = 0; k < together; k++) {
             int look = step * together + k;
             const eye *e = &s->eyes[first + look % (s->count - first)];
-            view v = another_view(&c, e, how->plain, how->wide, &seed);
+            view v = another_view(&c, e, how->plain, wide, &seed);
             answer = one_look(s, &t, &c, e, &v, 0, &seed);
             if (answer != SPOT_FINE) goto out;
             if (told && told(who, look + 1, steps * together)) { answer = SPOT_STOPPED; goto out; }

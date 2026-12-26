@@ -19,7 +19,7 @@ SAYS = {1: "no photo it can use", 2: "not enough memory", 3: "broken", 4: "stopp
 
 
 class Recipe(C.Structure):
-    _fields_ = [("looks", C.c_int), ("together", C.c_int), ("rate", C.c_float), ("slow", C.c_float), ("keep", C.c_float), ("plain", C.c_float), ("blur", C.c_float), ("wide", C.c_float), ("guide", C.c_int)]
+    _fields_ = [("looks", C.c_int), ("together", C.c_int), ("rate", C.c_float), ("slow", C.c_float), ("keep", C.c_float), ("plain", C.c_float), ("blur", C.c_float), ("wide", C.c_float), ("guide", C.c_int), ("fit", C.c_int)]
 
 
 TOLD = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_int, C.c_int)

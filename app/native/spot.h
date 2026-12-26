@@ -20,6 +20,7 @@ typedef struct {
     float blur;     /* 1: the direction is smoothed so far, in pixels */
     float wide;     /* 0: the share of looks at which an AI that reads pieces is shown all of it at half the size instead */
     int guide;      /* 0; 1: the first AI only says where people are, and no look is spent on it */
+    int fit;        /* 0; 1: wide counts only for people who are larger than a piece (half of the longer side), more the larger they are */
 } spot_recipe;
 
 /* Nothing learned here: the AIs come one by one, as the bytes of their files. */

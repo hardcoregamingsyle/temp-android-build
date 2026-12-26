@@ -86,6 +86,17 @@ jobs:
           OUT=spot_plain bash ci/spot_lib.sh
           head -c 9000000 /dev/urandom > noise.bin
           /usr/bin/time -f "all of them on one large photo: %M KB of memory at most, %e s" ./spot_plain looks 2 4000 3000 noise.bin
+      - name: How much memory each AI takes, and with what setting
+        run: |
+          for more in "" "-DSPOT_NO_ARENA" "-DSPOT_NO_ARENA -DSPOT_NO_PATTERN"; do
+            # shellcheck disable=SC2086
+            OUT=spot_plain bash ci/spot_lib.sh $more > /dev/null
+            for ai in looks/look_*.onnx; do
+              rm -rf one && mkdir one && cp "$ai" one/
+              /usr/bin/time -f "$(basename "$ai") [${more:-as it is}]: %M KB at most, %e s for 3 looks" ./spot_plain one 3 4000 3000 noise.bin > /dev/null
+            done
+            /usr/bin/time -f "all [${more:-as it is}]: %M KB at most, %e s for 2 looks of each" ./spot_plain looks 2 4000 3000 noise.bin > /dev/null
+          done
       - name: Once more under the memory checker
         run: |
           SANE="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g -O1" OUT=spot_try bash ci/spot_lib.sh
