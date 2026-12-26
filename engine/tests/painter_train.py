@@ -21,6 +21,8 @@ An AI is asked the more often the more of the person it still finds; with thrift
 the less often the longer it takes (its odds are divided by its seconds to that power).
 
 pieces=1: the cut-out AIs read a piece of the photo instead of all of it (cloak/real/pieces.py), several times as quick.
+apart=: with pieces, how much it counts that such an AI's inner picture becomes unlike the one without noise, next to its
+answers; asked=: the share of the looks in which it has to answer at all.
 check=: every so many seconds the same questions about the same few photos, which are kept out of the practice:
 how well the cut-outs still match the person (1 = exactly). Only this tells whether something is learned.
 """
@@ -56,7 +58,7 @@ CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
                 pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20,
-                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=30.0, check=0.0, check_photos=4, only_skin=0)
+                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=30.0, check=0.0, check_photos=4, only_skin=0, apart=0.0, asked=1.0)
 MARGIN = 32  # pixels round a piece that are edited with it and then cut off
 
 
@@ -67,10 +69,9 @@ def settings(argv):
     return {k: type(v)(given.get(k, v)) for k, v in DEFAULTS.items()}
 
 
-def one_look(now, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15):
-    """One practice AI looks at the picture through one random edit: (what to bring down, the share of the person it still finds)."""
-    own, small = getattr(eye, "own_ways", False), isinstance(eye, Pieces)
-    look, who, shrink = now, outline if own else everybody, None  # (somebody points at one person; a finder takes everybody)
+def edited(look, who, eye, rng, cleaned, plain):
+    """The picture after one random edit, or the piece of it that a cut-out AI is to read: (picture, who is in it), or None: nobody is left."""
+    small = isinstance(eye, Pieces)
     roll = (rng.random() - plain) / max(1e-9, 1.0 - plain)  # below 0: as it is; of the others a third only uploaded, two thirds moved
     if roll >= L.MOVED_LOOKS["upload"] / (1.0 - L.MOVED_LOOKS["plain"]):
         look, who = L._moved(look, who, rng)
@@ -80,7 +81,7 @@ def one_look(now, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15)
     if small:
         place = eye.pick(look, who, rng)
         if place is None:
-            return now.new_zeros(()), 0.0  # nobody is left in this look
+            return None
         (top, bottom, left, right), (h, w) = place, look.shape[-2:]
         off = min(MARGIN, top), min(MARGIN, h - bottom), min(MARGIN, left), min(MARGIN, w - right)
         look = look[..., top - off[0] : bottom + off[1], left - off[2] : right + off[3]]
@@ -91,6 +92,23 @@ def one_look(now, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15)
         look = scrubbed(look, L.CLEANER[0] + (L.CLEANER[1] - L.CLEANER[0]) * rng.random())
     if small:
         look = look[..., off[0] : off[0] + bottom - top, off[2] : off[2] + right - left]
+    return look, who
+
+
+def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15):
+    """One practice AI looks at the picture through one random edit:
+    (what to bring down, the share of the person it still finds, or None when it was not asked)."""
+    own, small = getattr(eye, "own_ways", False), isinstance(eye, Pieces)
+    who, shrink, clean = outline if own else everybody, None, None  # (somebody points at one person; a finder takes everybody)
+    if small and eye.sam.feature_weight:  # the photo without noise goes the same way (but for the noise remover, which is slow)
+        twin = np.random.default_rng(0)
+        twin.bit_generator.state = rng.bit_generator.state
+        with torch.no_grad():
+            clean = edited(photo, who, eye, twin, 0.0, plain)
+    found = edited(now, who, eye, rng, cleaned, plain)
+    if found is None:
+        return now.new_zeros(()), 0.0
+    look, who = found
     on_face, who = (who > 1.5).float(), who.clamp(max=1)
     if small:
         pass
@@ -101,7 +119,7 @@ def one_look(now, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15)
     if getattr(eye, "tapped", False):
         eye.tap = L._tap_on(who, rng)
     with torch.autocast("cpu", torch.bfloat16, enabled=fast):
-        score = eye.score(look, who, on_face) if small else eye.score(look) if shrink is None else eye.score_at(shrink(look))
+        score = eye.score(look, who, on_face, clean and clean[0]) if small else eye.score(look) if shrink is None else eye.score_at(shrink(look))
         if own:
             return eye.against(score)
     score = score.float()
@@ -312,7 +330,8 @@ def quicker(eyes, photos, rng):
         print("half precision: this processor has none", flush=True)
         return set()
     _, rgb, who = photos.next()
-    now = painter.working_copy(rgb).requires_grad_(True)
+    photo = painter.working_copy(rgb)
+    now = photo.clone().requires_grad_(True)
     one, everybody = outlines(who, rng)
     chosen = set()
     for eye in eyes:
@@ -322,7 +341,7 @@ def quicker(eyes, photos, rng):
                 eye.rng = np.random.default_rng(5)
             began = time.time()
             try:
-                ways.append(wish(one_look(now, one, everybody, eye, np.random.default_rng(3), 0.0, fast)[0], now))
+                ways.append(wish(one_look(now, photo, one, everybody, eye, np.random.default_rng(3), 0.0, fast)[0], now))
             except Exception as e:
                 print(f"    {eye.name}: not in half precision ({type(e).__name__})", flush=True)
                 ways.append(None)
@@ -354,6 +373,9 @@ def main():
     check = Check(photos, cutters) if how["check"] else None
     if how["pieces"]:
         eyes = [Pieces(e) if isinstance(e, Pointed) and can(e.sam) else e for e in eyes]
+        for e in eyes:
+            if isinstance(e, Pieces):
+                e.sam.feature_weight, e.sam.asked = how["apart"], how["asked"]
     practised = sorted({*cutters, *finders, *met_before(how)})
     print(f"worker {how['worker']}: {len(photos.names)} photos, {len(cutters)} cut-out AIs, {len(finders)} finders, painter of {sum(p.numel() for p in net.parameters()) / 1e6:.1f} M numbers", flush=True)
     fast = quicker(eyes, photos, rng) if how["half"] == "auto" else set()
@@ -389,10 +411,11 @@ def main():
             eye = group[int(rng.choice(len(group), p=odds / odds.sum()))]
             looked = time.time()
             pointed = eye in eyes[: len(cutters)]
-            part, still = one_look(now, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"])
+            part, still = one_look(now, photo, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"])
             parts.setdefault(pointed, []).append(float(part))
-            left[eye.name] += 0.1 * (still - left[eye.name])
-            seen.setdefault(eye.name, []).append(still)
+            if still is not None:
+                left[eye.name] += 0.1 * (still - left[eye.name])
+                seen.setdefault(eye.name, []).append(still)
             way = wish(part, now)
             took.setdefault(eye.name, []).append(time.time() - looked)
             if way is not None:

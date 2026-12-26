@@ -32,10 +32,10 @@ static inline f4 splat(float v) { return (f4){v, v, v, v}; }
 typedef struct { int in, out, side; float *w, *b; } conv;           /* w: for every 16 outputs, all inputs times 16 */
 typedef struct { int c; float *around, *around_b, *gain, *say; conv up, down; } block;
 struct painter {
-    int width, tile, depth[LEVELS], size[LEVELS];
+    int width, tile, skin, depth[LEVELS], size[LEVELS];
     conv enter, leave, shrink[LEVELS - 1], grow[LEVELS - 1];
     block *down[LEVELS], *up[LEVELS - 1];
-    float *wall, *gain;
+    float *wall, *gain, *over;            /* over: the pattern laid over the answer, skin x skin pixels of 48 numbers (or none) */
     float *store, *free_from, *store_end; /* one piece of memory holds them all */
 };
 
@@ -115,12 +115,12 @@ painter *painter_open(const uint8_t *data, size_t size) {
     int32_t head[8];
     if (size < sizeof head) return NULL;
     memcpy(head, data, sizeof head);
-    if (memcmp(data, "CLK3", 4) || head[1] < LANE || head[1] > 256 || head[1] % LANE || head[2] < 1 || head[2] > 512) return NULL;
+    if (memcmp(data, "CLK3", 4) || head[1] < LANE || head[1] > 256 || head[1] % LANE || head[2] < 1 || head[2] > 512 || head[7] < 0 || head[7] > 256) return NULL;
     painter *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     reader r = {data + sizeof head, data + size, 0};
     int wide[LEVELS] = {1, 2, 4, 6};
-    p->width = head[1]; p->tile = head[2];
+    p->width = head[1]; p->tile = head[2]; p->skin = head[7];
     /* every number of the file once, and up to 16 more for each list to start on a round address */
     p->store = NULL;
     if (posix_memalign((void **)&p->store, 64, (size / 2 + 16 * 4096) * sizeof(float))) { p->store = NULL; painter_close(p); return NULL; }
@@ -147,6 +147,13 @@ painter *painter_open(const uint8_t *data, size_t size) {
         for (int j = 0; j < p->depth[i]; j++) read_block(p, &r, &p->up[i][j], p->size[i]);
     if (!r.broken) p->gain = list(p, &r, p->width);
     if (!r.broken) read_conv(p, &r, &p->leave, p->width, 48, 3);
+    if (!r.broken && p->skin) {
+        p->over = room_for(p, (size_t)p->skin * p->skin * 48);
+        if (p->over) {
+            for (int c = 0; c < 48; c++)
+                for (int i = 0; i < p->skin * p->skin; i++) p->over[(size_t)i * 48 + c] = next(&r);
+        } else r.broken = 1;
+    }
     if (r.broken || r.at != r.end) { painter_close(p); return NULL; }
     return p;
 }
@@ -382,6 +389,11 @@ static void leave_unit(void *what, int unit, float *own) {
     for (int x = 0; x < n; x++)
         for (int ky = 0; ky < 3; ky++) memcpy(own + (size_t)(x * 3 + ky) * 3 * ci, at(t->in, y + ky - 1, x0 + x - 1), sizeof(float) * (size_t)(3 * ci));
     weigh(own, n, t->c, out);
+    if (t->p->skin)
+        for (int x = 0; x < n; x++) {
+            const float *from = t->p->over + ((size_t)(y % t->p->skin) * t->p->skin + (x0 + x) % t->p->skin) * 48;
+            for (int i = 0; i < 48; i++) out[x * 48 + i] += from[i];
+        }
     for (int x = 0; x < n; x++)
         for (int k = 0; k < 16; k++) {
             int py = y * 4 + k / 4, px = (x0 + x) * 4 + k % 4;
@@ -428,7 +440,7 @@ static int draw(team *t, const painter *p, const float *photo, const float *room
     }
     j = (task){.out = &x, .p = p};
     each(t, even_unit, &j, x.h);
-    j = (task){.in = &x, .c = &p->leave, .room = room, .noise = noise, .h = h, .w = w};
+    j = (task){.in = &x, .c = &p->leave, .p = p, .room = room, .noise = noise, .h = h, .w = w};
     each(t, leave_unit, &j, H * parts(W));
     fine = 1;
 out:

@@ -138,6 +138,11 @@ def soften(out, share):
     return out * share + (out * (1.0 - share)).detach()
 
 
+def alike(feats, clean):
+    """How alike two inner pictures are, place by place: 2 = the same, 1 = nothing in common, 0 = opposite."""
+    return sum(1.0 + F.cosine_similarity(f, c, dim=1).mean() for f, c in zip(feats, clean)) / len(feats)
+
+
 class RealSam(Segmenter):
     """A Segment-Anything style model: it needs a click or a box.
 
@@ -216,6 +221,8 @@ class RealSam(Segmenter):
     middle_clicks = False  # also practise clicks placed the way an app places them
     ask_mix = "all"  # which ways of pointing are practised: "all" = 2 five-click sets, 2 taps, 2 boxes; "app" = what a sticker app does, "hard" = what still works on AIs that were never practised on (see _questions)
     face_questions = False  # also practise someone going for your FACE (a tap on it, a box round it); needs a parts map
+    apart = None  # practice for the painter: the model's inner picture of the same look without noise (feature_maps); the two must become unlike each other, everywhere (weighed by feature_weight)
+    asked = 1.0  # share of the looks in which the questions are asked as well; in the others only the inner picture counts (needs `apart`)
     face_goal = "hide"  # what a face-aimed answer must be: "hide" = without the face; "spoil" = without the face OR half not-you (see hide_terms)
     decay = 1.0  # share of the noise's effect at an early layer that the rest of the model is shown
     skip = 1.0  # share of the pull that is passed back through each side branch
@@ -425,6 +432,8 @@ class RealSam(Segmenter):
             return super().loss(x, scene, encoded, rng, push, branch)
         enc = self._encoded(x)
         feats = self.feature_maps(enc)
+        if self.apart is not None and rng.random() >= self.asked:
+            return self._only_apart(feats, x)
         each = []
         for points, box in self._questions(scene, rng):
             answers = self.decode_every(enc, points, box)
@@ -452,6 +461,8 @@ class RealSam(Segmenter):
         picture = x.new_zeros(())
         if encoded is not None and encoded[0]:
             picture = self.you_terms(feats, encoded[0], scene, photo_extent(x)) if self.picture_on_you else self.feature_terms(feats, encoded, push)
+        elif self.apart is not None:
+            picture = alike(feats, self.apart)
         value = (pointed + facing + found + self.feature_weight * picture).detach()
         # "pointed" is every pointed question, the face-aimed ones included (the
         # engine's yardsticks go by it); "face" says how much of it they are.
@@ -485,6 +496,14 @@ class RealSam(Segmenter):
         self._seen = None
         carrier = (on_photo.detach() * x).sum()
         return carrier - carrier.detach() + value
+
+    def _only_apart(self, feats, x):
+        """As loss(), for a look without questions."""
+        same = alike(feats, self.apart)
+        (way,) = torch.autograd.grad(same, x)
+        self._seen = None
+        carrier = (way / (way.abs().mean() + 1e-20) * x).sum()
+        return carrier - carrier.detach() + 10.0 * same.detach()
 
     def encode(self, scene):
         """Targets for the "picture" aim; not read at all when that aim is off."""

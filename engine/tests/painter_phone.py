@@ -63,17 +63,20 @@ def made_up(h, w, seed):
 def main():
     global THREADS
     words = [a for a in sys.argv[1:] if "=" not in a]
-    THREADS = int(dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a).get("threads", THREADS))
+    given = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+    THREADS = int(given.get("threads", THREADS))
     torch.set_num_threads(THREADS)
     folder = Path(tempfile.mkdtemp())
     if len(words) > 1 and words[1].endswith(".pt"):
         net, photos = painter.load(words[1])[0], words[2:]
     else:
         torch.manual_seed(5)
-        net, photos = painter.Painter(), words[1:]
+        net, photos = painter.Painter(skin=int(given.get("skin", 0))), words[1:]
         with torch.no_grad():
             net.leave.weight.normal_(0, 0.05)
             net.wall.normal_(0, 1)
+            if net.skin is not None:
+                net.skin.normal_(0, 1)
         painter.save(net, folder / "random.pt")
         net = painter.load(folder / "random.pt")[0]
     size = painter_export.write(net, folder / "painter.bin")

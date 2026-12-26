@@ -137,9 +137,18 @@ class Pieces:
         self.sam.at = found[0]
         return found[1]
 
-    def score(self, piece, outline, face):
-        self.eye.outline, self.eye.face = outline, face
+    def score(self, piece, outline, face, clean=None):
+        """clean: the same piece of the photo without noise; then the AI's inner pictures of the two count as well."""
+        self.eye.outline, self.eye.face, self.sam.apart = outline, face, None
+        if clean is not None:
+            h, w = clean.shape[-2:]
+            self.sam._seen = None
+            with torch.no_grad():
+                self.sam.apart = [f.detach() for f in self.sam.features(F.pad(clean, (0, max(h, w) - w, 0, max(h, w) - h)))]
+            self.sam._seen = None
         return self.eye.score(piece)
 
     def against(self, score):
-        return self.eye.against(score)
+        """As in pointed.py; the share is None when no question was asked."""
+        part, still = self.eye.against(score)
+        return part, still if self.eye.held else None
