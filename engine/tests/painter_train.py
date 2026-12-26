@@ -29,6 +29,9 @@ are then: every place looks like its own texture and unlike the others; a tap or
 person (an empty answer is no good, the app would take the whole photo); a finder takes the patches of the first texture for people.
 tell= weighs "the textures must be told apart". scraps=1: the same aim without patches: a tap returns a small scrap round it, and a
 finder something that is nobody.
+only_skin=1: only the repeated pattern is taught, the network stays silent; a later run can go on from there with the network.
+level=1: the network's answer may not be the same in every 4 x 4 cell. (lr is the network's pace, wall_lr and skin_lr are times that:
+with lr=1e-3 the network ran into stripes of 4 pixels within a minute and swung to and fro there for good, 26 Dec.)
 readers=, reading=: AIs that only read a picture (cloak/real/readers.py), and the share of the looks they get.
 check=: every so many seconds the same questions about the same few photos, which are kept out of the practice:
 how well the cut-outs still match the person (100 = exactly), how many are still good, how many are empty or the whole photo.
@@ -68,7 +71,7 @@ CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
                 pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20,
-                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0, kinds=1, fakes=0.5, tell=1.0, scraps=0, lines=4.0, readers="", reading=0.15)
+                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0, kinds=1, fakes=0.5, tell=1.0, scraps=0, lines=4.0, readers="", reading=0.15, level=0)
 MARGIN = 32  # pixels round a piece that are edited with it and then cut off
 
 
@@ -327,9 +330,13 @@ def beginning(how):
     if how["start"]:
         net, notes = painter.load(how["start"])
         print(f"going on from {how['start']}: {notes}", flush=True)
-        return net
-    torch.manual_seed(1234)
-    return painter.Painter(how["width"], tuple(int(d) for d in how["depths"].split("-")), skin=how["skin"], kinds=how["kinds"])
+    else:
+        torch.manual_seed(1234)
+        net = painter.Painter(how["width"], tuple(int(d) for d in how["depths"].split("-")), skin=how["skin"], kinds=how["kinds"], level=how["level"])
+        if how["only_skin"]:
+            torch.nn.init.zeros_(net.leave.weight)  # the network adds nothing yet
+    net.only_skin = bool(how["only_skin"])
+    return net
 
 
 class Swap:
@@ -533,7 +540,8 @@ def main():
             far = raw.detach()
             way = way + how["hold"] * way.abs().mean() * F.relu(far.abs() - 1.5) * far.sign()
             raw.backward(way / way.numel() ** 0.5)
-            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            for group in opt.param_groups:  # each on its own: the network's pull is far greater than the pattern's
+                torch.nn.utils.clip_grad_norm_(group["params"], 1.0)
             opt.step()
         if swap and swap.settle(net):
             print(f"    {time.time() - began:6.0f}s: going on from {swap.newest[:-3]}", flush=True)

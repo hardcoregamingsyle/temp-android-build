@@ -73,11 +73,13 @@ def laid(tiles, plan, size):
 class Painter(nn.Module):
     """photo (1 x 3 x h x w, 0..1; h and w multiples of UNIT) and its allowance -> the noise, within +-1 of it."""
 
-    def __init__(self, width=48, depths=(2, 3, 4, 5), tile=64, skin=0, kinds=1):
+    def __init__(self, width=48, depths=(2, 3, 4, 5), tile=64, skin=0, kinds=1, level=0):
         super().__init__()
         self.kinds = kinds  # so many textures; each has its own `wall` and `skin`
+        self.level = level  # 1: the network's own answer may not be the same in every cell of 4 x 4 pixels (stripes: the first thing it falls for)
+        self.only_skin = False  # (while only the skin is taught, the network is silent and is not asked)
         sizes = [width, 2 * width, 4 * width, 6 * width]  # at a quarter, an eighth, a 16th and a 32nd of the photo
-        self.plan = dict(width=width, depths=tuple(depths), tile=tile, **({"skin": skin} if skin else {}), **({"kinds": kinds} if kinds > 1 else {}))
+        self.plan = dict(width=width, depths=tuple(depths), tile=tile, **({"skin": skin} if skin else {}), **({"kinds": kinds} if kinds > 1 else {}), **({"level": level} if level else {}))
         self.enter = nn.Conv2d(4 * 16, width, 3, padding=1)
         self.down = nn.ModuleList(nn.Sequential(*(Block(c) for _ in range(n))) for c, n in zip(sizes, depths))
         self.shrink = nn.ModuleList(nn.Conv2d(a, b, 2, stride=2) for a, b in zip(sizes, sizes[1:]))
@@ -92,6 +94,8 @@ class Painter(nn.Module):
         self.skin = nn.Parameter(torch.randn(kinds, 3 * 16, skin // 4, skin // 4) * 0.1) if skin else None
 
     def forward(self, photo, room, plan=None):
+        if self.only_skin:
+            return F.pixel_shuffle(laid(self.skin, plan, tuple(n // 4 for n in photo.shape[-2:])), 4)
         x = F.pixel_unshuffle(torch.cat((photo * 2 - 1, room * (255 / 16)), 1), 4)
         x, kept = self.enter(x), []
         for i, blocks in enumerate(self.down):
@@ -103,6 +107,8 @@ class Painter(nn.Module):
                 x = x + laid(self.wall, plan, x.shape[-2:])
             x = self.up[i](x)
         x = self.leave(self.even(x))
+        if self.level:
+            x = x - x.mean((2, 3), keepdim=True)
         return F.pixel_shuffle(x if self.skin is None else x + laid(self.skin, plan, x.shape[-2:]), 4)
 
 
