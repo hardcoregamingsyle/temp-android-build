@@ -329,6 +329,7 @@ def in_halves(sheet, steps, kinds):
         if kind in kinds and not domain and not small & set(ins):
             done.append((kind, [halved(n) for n in ins], [outs[0] + "r"], how, domain))
             done.append(("Cast", [outs[0] + "r"], outs, {"to": 1}, ""))
+            turned.add(outs[0])  # (the next product can take it as it is)
         else:
             done.append((kind, ins, outs, how, domain))
     return done

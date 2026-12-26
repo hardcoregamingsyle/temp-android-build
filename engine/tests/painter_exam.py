@@ -154,9 +154,10 @@ def main():
                 for x, *_ in sent:
                     sure = np.where(valid, eye.answer(x), 0.0)
                     low, high = float(sure[valid].min()), float(sure[valid].max())
-                    found.append(match(valid & ((sure - low) / max(high - low, 1e-6) > 0.5), everybody))
+                    fits = match(valid & ((sure - low) / max(high - low, 1e-6) > 0.5), everybody)  # (an app may take whatever it finds most likely, ...)
+                    found.append((fits, "you" if fits >= GOOD else answer(valid & (sure > 0.5), everybody, valid)[1]))  # (... or only what is more likely than not)
                 for n, after in zip(nets, found[1:]):
-                    rows[n].append([name, travel, kind, "by itself", found[0], after])
+                    rows[n].append([name, travel, kind, "by itself", found[0][0], *after])
                 if kind not in eyes:
                     eye.close()
         print(f"photo {number} of {len(names)}, {', '.join(f'{n} {s[-1]:.1f}' for n, s in sizes.items())} dB, {time.time() - began:.0f}s", flush=True)
@@ -191,8 +192,7 @@ def table(exam):
         if not those:
             continue
         print(f"  {title}: " + ", ".join(f"{s} {left([r for r in those if stands[r[2]] == s])}" for s in STANDINGS))
-        if pointed:
-            print(f"      what the app gets: {ends(those)}")
+        print(f"      what the app gets: {ends(those)}")
         for kind in dict.fromkeys(r[2] for r in those):
             print(f"      {kind}{'' if stands[kind] == 'met' else f' ({stands[kind]})'}: {left([r for r in those if r[2] == kind])}")
         for travel in dict.fromkeys(r[1] for r in those):
