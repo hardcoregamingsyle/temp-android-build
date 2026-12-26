@@ -226,6 +226,7 @@ class Onnx(nn.Module):
         graph = _message(top[7][0])
         self.steps = [Step(v) for v in graph.get(1, [])]
         self.numbers, self._places, self.still = nn.ParameterDict(), {}, {}
+        self.watch, self.watched = (), {}  # names of tensors to be kept in `watched` (None: all of them); see inside.py
         for stored in graph.get(5, []):
             name, values = _tensor(stored)
             self._keep(name, values)
@@ -285,6 +286,8 @@ class Onnx(nn.Module):
             done = PLAIN[step.kind](*args) if step.kind in PLAIN else getattr(self, "do_" + step.kind)(step, args)
             for name, value in zip(step.outputs, done if isinstance(done, (list, tuple)) else [done]):
                 have[name] = value
+                if self.watch is None or name in self.watch:
+                    self.watched[name] = value
             if not keep:
                 for name in set(step.inputs):
                     if last.get(name) == n and name not in wanted and name:

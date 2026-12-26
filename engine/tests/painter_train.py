@@ -21,8 +21,9 @@ An AI is asked the more often the more of the person it still finds; with thrift
 the less often the longer it takes (its odds are divided by its seconds to that power).
 
 pieces=1: the cut-out AIs read a piece of the photo instead of all of it (cloak/real/pieces.py), several times as quick.
-drown=: with pieces, how much it counts that such an AI's inner picture becomes unlike the one without noise and the same
-everywhere (cloak/real/base.py, drowned), next to its answers; asked=: the share of the looks in which it has to answer at all.
+drown=: how much it counts that an AI's inner picture becomes unlike the one without noise and the same everywhere
+(cloak/real/base.py, drowned), next to its answers; asked=: the share of the looks in which it has to answer at all.
+(For the cut-out AIs with pieces only.)
 check=: every so many seconds the same questions about the same few photos, which are kept out of the practice:
 how well the cut-outs still match the person (1 = exactly). Only this tells whether something is learned.
 """
@@ -46,7 +47,9 @@ sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
 from cloak import finder_pass as L, painter, transforms as T  # noqa: E402
+from cloak.real.base import drowned  # noqa: E402
 from cloak.real.hard import finder_team  # noqa: E402
+from cloak.real.inside import Inside  # noqa: E402
 from cloak.real.pieces import Pieces, can  # noqa: E402
 from cloak.real.pointed import Pointed  # noqa: E402
 from cloak.scrubbed import scrubbed  # noqa: E402
@@ -95,12 +98,13 @@ def edited(look, who, eye, rng, cleaned, plain):
     return look, who
 
 
-def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15):
+def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15, inner=None, drown=0.0, asked=1.0):
     """One practice AI looks at the picture through one random edit:
-    (what to bring down, the share of the person it still finds, or None when it was not asked)."""
+    (what to bring down, the share of the person it still finds, or None when it was not asked).
+    inner: the finder's inner picture (cloak/real/inside.py); then that has to be drowned as well."""
     own, small = getattr(eye, "own_ways", False), isinstance(eye, Pieces)
     who, shrink, clean = outline if own else everybody, None, None  # (somebody points at one person; a finder takes everybody)
-    if small and eye.sam.feature_weight:  # the photo without noise goes the same way (but for the noise remover, which is slow)
+    if inner or small and eye.sam.feature_weight:  # the photo without noise goes the same way (but for the noise remover, which is slow)
         twin = np.random.default_rng(0)
         twin.bit_generator.state = rng.bit_generator.state
         with torch.no_grad():
@@ -119,12 +123,28 @@ def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plai
     if getattr(eye, "tapped", False):
         eye.tap = L._tap_on(who, rng)
     with torch.autocast("cpu", torch.bfloat16, enabled=fast):
+        if inner and clean:
+            with torch.no_grad():
+                eye.score(clean[0]) if shrink is None else eye.score_at(shrink(clean[0]))
+            before = inner.maps()
         score = eye.score(look, who, on_face, clean and clean[0]) if small else eye.score(look) if shrink is None else eye.score_at(shrink(look))
         if own:
             return eye.against(score)
     score = score.float()
     seen = F.interpolate(who, size=score.shape[-2:], mode="area")
-    return (F.relu(score + L.SURE) * seen).sum() / (seen.sum() + 1.0), float(((score > 0) * seen).sum() / (seen.sum() + 1.0))
+    part, still = (F.relu(score + L.SURE) * seen).sum() / (seen.sum() + 1.0), float(((score > 0) * seen).sum() / (seen.sum() + 1.0))
+    if not (inner and clean):
+        return part, still
+    maps = inner.maps()
+    goals = [(drown, drowned(maps, before, inner.average(maps)))]
+    if rng.random() < asked and part.requires_grad and float(part) > 0:
+        goals.append((1.0, part))
+    change = 0.0
+    for n, (weight, goal) in enumerate(goals):  # each of them equally loud, whatever its size
+        (way,) = torch.autograd.grad(goal, look, retain_graph=n + 1 < len(goals))
+        change = change + weight * way / (way.abs().mean() + 1e-20)
+    carrier = (change * look).sum()
+    return carrier - carrier.detach() + part.detach(), still
 
 
 def wish(part, now):
@@ -184,8 +204,9 @@ def outlines(who, rng):
 class Check:
     """The same questions about the same few photos every time: how well do the cut-outs still match the person?"""
 
-    def __init__(self, photos, cutters, strength=1.0):
+    def __init__(self, photos, cutters, finders=(), strength=1.0):
         self.sams, self.strength, self.began, self.shown = {n: R.MODELS[n]() for n in cutters}, strength, time.time(), []
+        self.finders, self.size = [f for f in finders if not f.tapped], 0.0  # (these are asked for everybody in the photo)
         for name in photos.aside:
             rgb = R.load_photo(photos.folder / f"{name}.jpg", painter.CANVAS)
             who = np.asarray(Image.open(photos.folder / f"{name}.png").convert("L")) & PEOPLE
@@ -194,17 +215,18 @@ class Check:
             real = np.zeros((side, side), bool)
             real[:h, :w] = who == 1
             if real.sum() > 400:
-                self.shown.append((painter.working_copy(rgb), real, [q for asks in R.pointing(real).values() for q in asks[:1]]))
+                self.shown.append((painter.working_copy(rgb), real, who > 0, [q for asks in R.pointing(real).values() for q in asks[:1]]))
         self.before = self.ask(None)
 
     @torch.no_grad()
     def ask(self, net):
-        found = {}
-        for photo, real, questions in self.shown:
+        found, sizes = {}, []
+        for photo, real, people, questions in self.shown:
             picture = photo
             if net is not None:
                 noise, _ = painter.drawn(net, photo, painter.allowance(photo) * self.strength)
                 picture = ((photo + noise).clamp(0, 1) * 255).round() / 255
+                sizes.append(float(-10 * torch.log10((picture - photo).pow(2).mean() + 1e-12)))
             h, w = photo.shape[-2:]
             square = F.pad(picture, (0, len(real) - w, 0, len(real) - h))
             for n, sam in self.sams.items():
@@ -212,11 +234,15 @@ class Check:
                     mask = predict_all(sam, square, points, box)[0]
                     found.setdefault(n, []).append(float((mask & real).sum() / max(1, (mask | real).sum())))
                 sam._seen = None
+            for finder in self.finders:
+                mask = F.interpolate(finder.score(picture).float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0].numpy() > 0
+                found.setdefault(finder.name, []).append(float((mask & people).sum() / max(1, (mask | people).sum())))
+        self.size = float(np.mean(sizes)) if sizes else 0.0
         return found
 
     def say(self, net):
         now = self.ask(net)
-        print(f"check at {(time.time() - self.began) / 60:.0f} min, on {len(self.shown)} photos kept aside, 100 = cut out exactly: "
+        print(f"check at {(time.time() - self.began) / 60:.0f} min, noise {self.size:.1f} dB, on {len(self.shown)} photos kept aside, 100 = cut out exactly: "
               + ", ".join(f"{n} {100 * np.mean(v):.0f} (untouched {100 * np.mean(self.before[n]):.0f})" for n, v in now.items()), flush=True)
 
 
@@ -370,12 +396,15 @@ def main():
     cutters, finders = ([n for n in how[k].split(",") if n] for k in ("cutters", "finders"))
     R.with_extra(cutters)
     eyes = [Pointed(R.MODELS[n](), seed=int(rng.integers(1 << 30)), face=True) for n in cutters] + (finder_team(finders) if finders else [])
-    check = Check(photos, cutters) if how["check"] else None
+    check = Check(photos, cutters, eyes[len(cutters) :]) if how["check"] else None
     if how["pieces"]:
         eyes = [Pieces(e) if isinstance(e, Pointed) and can(e.sam) else e for e in eyes]
         for e in eyes:
             if isinstance(e, Pieces):
                 e.sam.feature_weight, e.sam.asked = how["drown"], how["asked"]
+    inner = {e.name: Inside(e) for e in eyes[len(cutters) :]} if how["drown"] else {}
+    for name, one in inner.items():
+        print(f"    {name}'s inner picture: {one}", flush=True)
     practised = sorted({*cutters, *finders, *met_before(how)})
     print(f"worker {how['worker']}: {len(photos.names)} photos, {len(cutters)} cut-out AIs, {len(finders)} finders, painter of {sum(p.numel() for p in net.parameters()) / 1e6:.1f} M numbers", flush=True)
     fast = quicker(eyes, photos, rng) if how["half"] == "auto" else set()
@@ -411,7 +440,7 @@ def main():
             eye = group[int(rng.choice(len(group), p=odds / odds.sum()))]
             looked = time.time()
             pointed = eye in eyes[: len(cutters)]
-            part, still = one_look(now, photo, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"])
+            part, still = one_look(now, photo, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"], inner.get(eye.name), how["drown"], how["asked"])
             parts.setdefault(pointed, []).append(float(part))
             if still is not None:
                 left[eye.name] += 0.1 * (still - left[eye.name])

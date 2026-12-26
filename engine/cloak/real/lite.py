@@ -312,6 +312,7 @@ class Lite(nn.Module):
         self.file = File(data)
         self.numbers = nn.ParameterDict()  # its weights, by their place in the file
         self.still = {}  # whole numbers: sizes, axes
+        self.watch, self.watched = (), {}  # places whose tensors are to be kept in `watched` (None: all of them); see inside.py
         for i, values in self.file.fixed.items():
             value = torch.from_numpy(np.array(values))
             if value.is_floating_point():
@@ -340,6 +341,8 @@ class Lite(nn.Module):
             done = PLAIN[step.name](*args) if step.name in PLAIN else getattr(self, "do_" + step.name)(step, args)
             for i, value in zip(step.outputs, done if isinstance(done, (list, tuple)) else [done]):
                 have[i] = value
+                if self.watch is None or i in self.watch:
+                    self.watched[i] = value
             if not keep:
                 for i in set(step.inputs):
                     if last[i] == n and i not in file.outputs:
