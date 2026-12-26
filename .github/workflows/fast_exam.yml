@@ -23,6 +23,9 @@ on:
       spots:
         description: 'noise worked out on the spot, as <name>:<recipe>,... (engine/tests/painter_spot.py); a painter above is there as ../made/<name>/painter.pt'
         default: ''
+      phone:
+        description: 'cut-out AIs and finders (a,b,c) whose looks are written down for the phone code; a recipe with c=../libspot.so;in=../looks;... then uses it'
+        default: ''
       strangers:
         description: '1 = the three finders that share nothing with the practised ones can be asked too: detr, convnext, clipseg'
         default: ''
@@ -78,6 +81,14 @@ jobs:
             gh run download "$run" --repo "$REPO" --name "painter-$name" --dir "made/$name" < /dev/null
           done
           ls -R made
+      - name: The phone's own code
+        if: inputs.phone != ''
+        run: |
+          bash ci/spot_lib.sh
+          cd engine && python -u tests/spot_export.py ../looks "$PHONE"
+        env:
+          PHONE: ${{ inputs.phone }}
+          PYTHONWARNINGS: ignore
       - run: python3 -I ci/get_practice.py exam exam 100
       - name: Ask the AIs
         run: |

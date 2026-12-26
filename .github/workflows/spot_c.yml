@@ -11,6 +11,9 @@ on:
       half:
         description: 'half = weights in half precision (as in the app), whole = in full'
         default: 'half'
+      only_looks:
+        description: '1 = only find out which looks can be written down, going on when one cannot'
+        default: ''
 
 permissions:
   contents: read
@@ -31,12 +34,16 @@ jobs:
           crowd: true
       - run: |
           cd engine
-          python -u tests/spot_export.py ../looks "$AIS" check "$HALF"
+          for ai in ${AIS//,/ }; do
+            python -u tests/spot_export.py ../looks "$ai" check "$HALF" 2> said.txt || { echo "$ai: NOT WRITTEN: $(tail -n 1 said.txt)"; [ -n "$ONLY" ] || exit 1; }
+          done
+          [ -z "$ONLY" ] || exit 0
           cd .. && bash ci/spot_lib.sh -DSPOT_TEST && cd engine/tests
           python -c "import spot_test; spot_test.like_torch(spot_test.library('../../libspot.so'))"
         env:
           AIS: ${{ inputs.ais }}
           HALF: ${{ inputs.half }}
+          ONLY: ${{ inputs.only_looks }}
           PYTHONWARNINGS: ignore
       - uses: actions/upload-artifact@v7
         with:
@@ -46,6 +53,7 @@ jobs:
           compression-level: 0
   engine:
     needs: looks
+    if: inputs.only_looks == ''
     name: engine (${{ matrix.on }})
     runs-on: ${{ matrix.on }}
     strategy:
