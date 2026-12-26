@@ -7,7 +7,8 @@ network: what is learned holds for this photo only. It begins with what a painte
 Where the people are nobody tells it: it goes by the answer of a finder to the untouched photo (near=, which is only asked
 where they are; or, own=1, the first one among its AIs), or works everywhere alike.
 blur: the way every pixel should go is smoothed so far (pixels) before it is followed; coarse: the noise has cells of so many
-pixels. Both keep to what survives when an app makes the photo smaller and saves it anew.
+pixels. Both keep to what survives when an app makes the photo smaller and saves it anew. wide: the share of looks at which
+a cut-out AI is shown all of the photo at half the size, not a piece of it. The AIs take turns in the order given.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ class Spot:
     ready = {}  # the AIs, shared by all recipes
 
     def __init__(self, words):
-        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1)
+        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1, wide=0.0)
         for word in words.split(";"):
             k, v = word.split("=", 1)
             self.how[k] = type(self.how[k])(v)
@@ -81,13 +82,14 @@ class Spot:
             sam = Spot.ready[n].sam
             sam.feature_weight, sam.asked, sam.centred, sam.common = self.how["drown"], self.how["asked"], self.how["centred"], None
             sam.tricks(self.how["decay"], self.how["skip"])
+            Spot.ready[n].wide = self.how["wide"]
             if n == "mobilesam":
                 self._deep(sam, [int(i) for i in (self.how["deep"] or "4").split("+")])
         for n in self.finders:
             Spot.ready[n + " inside"].common = None  # (the average place so far: of this photo only)
         if self.how["start"] and self.net is None:
             self.net = painter.load(self.how["start"])[0]
-        return [Spot.ready[n] for n in self.cutters + self.finders]
+        return [Spot.ready[n] for n in self.met]
 
     def _people(self, photo):
         """What the first finder takes for the people of the untouched photo; all of it when there is none or it finds next to nothing."""

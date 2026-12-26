@@ -18,6 +18,7 @@ typedef struct {
     float keep;     /* 0.8: how much of the last steps' direction is kept */
     float plain;    /* 0.2: the share of looks at the photo as it is; the others see it cropped, made smaller, saved again */
     float blur;     /* 1: the direction is smoothed so far, in pixels */
+    float wide;     /* 0: the share of looks at which an AI that reads pieces is shown all of it at half the size instead */
 } spot_recipe;
 
 /* Nothing learned here: the AIs come one by one, as the bytes of their files. */

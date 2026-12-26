@@ -405,7 +405,7 @@ int spot_add(spot *s, const void *data, size_t size) {
 }
 
 int spot_read(const char *words, spot_recipe *how) {
-    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f};
+    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f};
     while (*words) {
         char name[16];
         float v;
@@ -418,6 +418,7 @@ int spot_read(const char *words, spot_recipe *how) {
         else if (!strcmp(name, "keep")) how->keep = v;
         else if (!strcmp(name, "plain")) how->plain = v;
         else if (!strcmp(name, "blur")) how->blur = v;
+        else if (!strcmp(name, "wide")) how->wide = v;
         else return 0;
         words += n + (words[n] == ';');
     }
@@ -502,7 +503,7 @@ static int beginning(int n, int p, double unit, int side, uint64_t *seed) {
     return high >= low ? low + below(seed, high - low + 1) : at_least(at_most(low, last), 0);
 }
 
-static view another_view(const canvas *c, const eye *e, float plain, int untouched, uint64_t *seed) {
+static view another_view(const canvas *c, const eye *e, float plain, float wide, int untouched, uint64_t *seed) {
     view v = {.from = {0, 0, c->h, c->w}, .quality = 95};
     if (!untouched && chance(seed) >= plain) {
         if (chance(seed) < 0.35f) v.sent = 1; /* only sent through an app */
@@ -513,7 +514,11 @@ static view another_view(const canvas *c, const eye *e, float plain, int untouch
         }
     }
     v.h = v.w = e->side;
-    if (e->kind != WHOLE) {
+    if (e->kind != WHOLE && wide > 0 && chance(seed) < wide) {
+        double most = at_least(v.from.h, v.from.w);
+        if (e->kind == PIECE) { v.h = at_least((int)lrint(v.from.h * e->side / most), 1); v.w = at_least((int)lrint(v.from.w * e->side / most), 1); }
+        v.at[0] = below(seed, UNITS / 2 + 1); v.at[1] = below(seed, UNITS / 2 + 1);
+    } else if (e->kind != WHOLE) {
         part p = v.from;
         double most = p.h > p.w ? p.h : p.w, uy = (e->kind == STRETCHED ? p.h : most) / UNITS, ux = (e->kind == STRETCHED ? p.w : most) / UNITS;
         int y = p.h / 2, x = p.w / 2, h = at_most((int)lrint(uy * UNITS / 2), p.h), w = at_most((int)lrint(ux * UNITS / 2), p.w);
@@ -952,7 +957,7 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
         for (int k = 0; k < together; k++) {
             int look = step * together + k;
             const eye *e = &s->eyes[look % s->count];
-            view v = another_view(&c, e, how->plain, look == 0, &seed);
+            view v = another_view(&c, e, how->plain, how->wide, look == 0, &seed);
             answer = one_look(s, &t, &c, e, &v, look == 0);
             if (answer != SPOT_FINE) goto out;
             if (told && told(who, look + 1, steps * together)) { answer = SPOT_STOPPED; goto out; }
@@ -977,7 +982,7 @@ out:
 #ifdef SPOT_TEST
 /* For the tests: one view (by the seed) of a picture and the way back through it, without any AI.
  * photo, seen, back, way: 3 x h x w, 3 x side x side, 3 x h x w, 3 x side x side. Returns 1 when an app was on the way. */
-int spot_try_view(const float *photo, int h, int w, int side, int kind, float plain, uint64_t seed, float *seen, const float *way, float *back, int *about) {
+int spot_try_view(const float *photo, int h, int w, int side, int kind, float plain, float wide, uint64_t seed, float *seen, const float *way, float *back, int *about) {
     team t;
     gather(&t, 3);
     size_t n = (size_t)h * w;
@@ -985,7 +990,7 @@ int spot_try_view(const float *photo, int h, int w, int side, int kind, float pl
     eye e = {.side = side, .kind = kind};
     canvas c = {.h = h, .w = w, .gh = 1, .gw = 1, .all = 1, .who = &one};
     c.mid = malloc((SCRATCH + 3 * (size_t)side * side) * sizeof(float));
-    view v = another_view(&c, &e, plain, 0, &seed);
+    view v = another_view(&c, &e, plain, wide, 0, &seed);
     c.room_sent = v.sent ? room_for_sent(&v) : 0;
     c.sent = malloc(sizeof(float) * (c.room_sent + 1));
     size_t m = (size_t)v.from.h * v.from.w;

@@ -111,6 +111,7 @@ class Pieces:
     """A Pointed (pointed.py) whose AI reads one piece of the look; pick() says which, before the look is edited further."""
 
     own_ways = True
+    wide = 0.0  # the share of looks at all of it at half the size instead: coarser, but four times as much of it
 
     def __init__(self, eye):
         self.eye, self.sam, self.name = eye, eye.sam, eye.name
@@ -131,6 +132,9 @@ class Pieces:
 
     def pick(self, look, who, rng):
         """(top, bottom, left, right) of the piece in the look, or None when nobody is in it."""
+        if self.wide and rng.random() < self.wide:
+            self.sam.at = (int(rng.integers(HALF + 1)), int(rng.integers(HALF + 1)))
+            return 0, look.shape[-2], 0, look.shape[-1]
         found = window(look, who, rng, self.sam.stretched)
         if found is None:
             return None

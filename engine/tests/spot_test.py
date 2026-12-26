@@ -23,7 +23,7 @@ FACTS = "top left h w seen_h seen_w mirrored sent sent_h sent_w dy dx quality at
 def view(lib, photo, side, kind, plain, seed, way):
     h, w = photo.shape[1:]
     seen, back, about = np.zeros((3, side, side), np.float32), np.zeros_like(photo), (C.c_int * 15)()
-    lib.spot_try_view(photo, h, w, side, kind, plain, seed, seen, way, back, about)
+    lib.spot_try_view(photo, h, w, side, kind, plain, 0.3, seed, seen, way, back, about)
     return seen, back, dict(zip(FACTS, about))
 
 
