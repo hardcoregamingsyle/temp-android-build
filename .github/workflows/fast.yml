@@ -201,8 +201,9 @@ jobs:
           cd engine
           python -u tests/painter_masks.py ../exam threads=4
           # shellcheck disable=SC2086
-          python -u tests/painter_exam.py ../exam ../out/exam.json painter=../made/painter.pt "photos=$PHOTOS" threads=4 $MORE
+          python -u tests/painter_exam.py ../exam ../out/exam "painters=$NAME:../made/painter.pt" "photos=$PHOTOS" threads=4 $MORE
         env:
+          NAME: ${{ matrix.group.name }}
           PHOTOS: ${{ inputs.exam }}
           MORE: ${{ inputs.exam_more }}
           PYTHONWARNINGS: ignore
@@ -210,5 +211,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: exam-${{ matrix.group.name }}
-          path: out/exam.json
+          path: out/exam
           retention-days: 10

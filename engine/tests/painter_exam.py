@@ -1,8 +1,9 @@
 """How well does the painter protect photos it never saw? Many photos, asked like a sticker app asks.
 
-    python painter_exam.py <photos folder> <out.json> painter=<file> [photos=12] [skip=0] [more=1.0]
+    python painter_exam.py <photos folder> <out folder> painters=<name>:<file>,... [photos=12] [skip=0] [more=1.0]
                            [travels=a,b] [cutters=a,b] [finders=a,b|none] [met=a,b] [camera=4000] [threads=4]
 
+Several painters are asked about the same photos in one go; each gets its <out folder>/<name>.json.
 The folder holds photos with a map of their people (painter_masks.py). Each photo is treated as on
 the phone: at a camera's size (camera=, the longer side; these photos have to be enlarged for it)
 the noise is drawn and the copy saved as a JPEG of quality 95. Then photo and protected picture
@@ -72,14 +73,14 @@ def match(mask, real):
 
 def main():
     folder, out = Path(sys.argv[1]), Path(sys.argv[2])
-    how = {"painter": "", "photos": "12", "skip": "0", "more": "1.0", "travels": TRAVELS, "cutters": CUTTERS, "finders": FINDERS, "met": "", "camera": "4000", "threads": "4"}
+    how = {"painters": "", "photos": "12", "skip": "0", "more": "1.0", "travels": TRAVELS, "cutters": CUTTERS, "finders": FINDERS, "met": "", "camera": "4000", "threads": "4"}
     given = dict(a.split("=", 1) for a in sys.argv[3:])
     if set(given) - set(how):
         raise SystemExit(__doc__)
     how.update(given)
     torch.set_num_threads(int(how["threads"]))
-    net, notes = painter.load(how["painter"])
-    practised = how["met"].split(",") if how["met"] else list(notes.get("practised") or f"{P.CUTTERS},{P.FINDERS}".split(","))
+    nets = {name: painter.load(file) for name, file in (word.split(":", 1) for word in how["painters"].split(","))}
+    practised = {name: how["met"].split(",") if how["met"] else list(notes.get("practised") or f"{P.CUTTERS},{P.FINDERS}".split(",")) for name, (_, notes) in nets.items()}
     names = sorted(n for f in folder.glob("kept_*.json") for n in json.loads(f.read_text()))[int(how["skip"]) :][: int(how["photos"])]
     travels, cutters = how["travels"].split(","), how["cutters"].split(",")
     finders = [] if how["finders"] == "none" else how["finders"].split(",")
@@ -87,37 +88,45 @@ def main():
     missing = [c for c in cutters if c not in R.MODELS]
     if missing:
         raise SystemExit(f"not here: {', '.join(missing)}")
-    sams, rows, sizes, began = {n: R.MODELS[n]() for n in cutters}, [], [], time.time()
+    sams, began = {n: R.MODELS[n]() for n in cutters}, time.time()
+    rows, sizes = {n: [] for n in nets}, {n: [] for n in nets}
     threads = torch.get_num_threads()
     eyes = {n: judge(n, None, None, threads) for n in finders if n not in PHONE_FINDERS}  # (Google's are set up anew on every photo)
     for number, name in enumerate(names, 1):
         rgb = R.load_photo(folder / f"{name}.jpg")
         who = np.asarray(Image.open(folder / f"{name}.png").convert("L")) & P.PEOPLE
-        rgb, done, size = on_the_phone(net, rgb, float(how["more"]), int(how["camera"]))
-        sizes.append(size)
+        untouched, pictures = None, []
+        for n, (net, _) in nets.items():
+            untouched, done, size = on_the_phone(net, rgb, float(how["more"]), int(how["camera"]))  # (the untouched one is the same every time)
+            pictures.append(done)
+            sizes[n].append(size)
         for travel in travels:
-            both = [edit(p, travel, R.BATTERY[travel], who == 1, who > 0, R.TEST_SIZE, R.DEVICE) for p in (rgb, done)]
-            real, everybody, valid = both[0][1:]
+            sent = [edit(p, travel, R.BATTERY[travel], who == 1, who > 0, R.TEST_SIZE, R.DEVICE) for p in (untouched, *pictures)]
+            real, everybody, valid = sent[0][1:]
             if not real.any():
                 continue
             asks = [(mode, points, box) for mode, questions in R.pointing(real).items() for points, box in questions]
             for kind, sam in sams.items():
-                answers = [[match(predict_all(sam, x, points, box)[0] & valid, real) for _, points, box in asks] for x, *_ in both]
-                rows += [[name, travel, kind, mode, *pair] for (mode, _, _), *pair in zip(asks, *answers)]
+                before, *after = [[match(predict_all(sam, x, points, box)[0] & valid, real) for _, points, box in asks] for x, *_ in sent]
+                for n, answers in zip(nets, after):
+                    rows[n] += [[name, travel, kind, mode, *pair] for (mode, _, _), *pair in zip(asks, before, answers)]
             for kind in finders:
-                eye = eyes.get(kind) or judge(kind, both[0][0], everybody, threads)
-                pair = []
-                for x, *_ in both:
+                eye, found = eyes.get(kind) or judge(kind, sent[0][0], everybody, threads), []
+                for x, *_ in sent:
                     sure = np.where(valid, eye.answer(x), 0.0)
                     low, high = float(sure[valid].min()), float(sure[valid].max())
-                    pair.append(match(valid & ((sure - low) / max(high - low, 1e-6) > 0.5), everybody))
-                rows.append([name, travel, kind, "by itself", *pair])
+                    found.append(match(valid & ((sure - low) / max(high - low, 1e-6) > 0.5), everybody))
+                for n, after in zip(nets, found[1:]):
+                    rows[n].append([name, travel, kind, "by itself", found[0], after])
                 if kind not in eyes:
                     eye.close()
-        print(f"photo {number} of {len(names)}, {sizes[-1]:.1f} dB, {time.time() - began:.0f}s", flush=True)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"painter": notes, "more": float(how["more"]), "met": practised, "camera": int(how["camera"]), "db": sizes, "photos": names, "rows": rows}))
-    table(json.loads(out.read_text()))
+        print(f"photo {number} of {len(names)}, {', '.join(f'{n} {s[-1]:.1f}' for n, s in sizes.items())} dB, {time.time() - began:.0f}s", flush=True)
+    out.mkdir(parents=True, exist_ok=True)
+    for n, (_, notes) in nets.items():
+        exam = {"painter": notes, "more": float(how["more"]), "met": practised[n], "camera": int(how["camera"]), "db": sizes[n], "photos": names, "rows": rows[n]}
+        (out / f"{n}.json").write_text(json.dumps(exam))
+        print(f"\n{n}: ", end="")
+        table(exam)
 
 
 def left(rows):

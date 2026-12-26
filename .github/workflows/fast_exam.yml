@@ -1,0 +1,92 @@
+name: fast exam
+
+# Asks the AIs about photos no painter ever saw, for several painters at once: every machine takes some of the
+# photos and all the painters, so all are asked about exactly the same. Nothing is practised here. Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      painters:
+        description: 'JSON list: [{"name":"base1","run":"<number of the run of fast that made it>"}]'
+        required: true
+      parts:
+        description: 'JSON list, one entry per machine: how many of the photos it skips, as [0,3,6]'
+        required: true
+      photos:
+        description: 'photos on every machine'
+        default: '3'
+      more:
+        description: 'strength, 1 = as taught'
+        default: '1.0'
+      exam_more:
+        description: 'further settings (engine/tests/painter_exam.py)'
+        default: ''
+      far:
+        description: '1 = the three big AIs and the last size of SAM 2.1 can be asked too'
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  exam:
+    name: photos ${{ matrix.skip }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        skip: ${{ fromJSON(inputs.parts) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - name: The big AIs
+        if: inputs.far == '1'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            models/weights/far
+            models/code/RepViT
+          key: far-${{ hashFiles('ci/get_far.py') }}
+          fail-on-cache-miss: true
+      - name: The one file without a published checksum is still the one first seen, and the size of SAM 2.1 that is only a judge
+        if: inputs.far == '1'
+        run: |
+          echo "1fd2867cf669e6d89b1c91d0eb883d83ef4bcc590143dd2ca35e2705b21a4f2f  models/weights/far/repvit_sam.pt" | sha256sum -c
+          python3 -I ci/get_meta.py models
+      - name: The painters
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PAINTERS: ${{ inputs.painters }}
+        run: |
+          jq -r '.[] | [.name, .run] | @tsv' <<< "$PAINTERS" | while IFS=$'\t' read -r name run; do
+            case "$name$run" in *[!A-Za-z0-9_-]*|"") echo "odd name"; exit 1;; esac
+            gh run download "$run" --repo "$REPO" --name "painter-$name" --dir "made/$name" < /dev/null
+          done
+          ls -R made
+      - run: python3 -I ci/get_practice.py exam exam 100
+      - name: Ask the AIs
+        run: |
+          cd engine
+          python -u tests/painter_masks.py ../exam threads=4
+          PAINTERS=$(jq -r '[.[] | .name + ":../made/" + .name + "/painter.pt"] | join(",")' <<< "$LIST")
+          # shellcheck disable=SC2086
+          python -u tests/painter_exam.py ../exam ../out "painters=$PAINTERS" "photos=$PHOTOS" "skip=$SKIP" "more=$MORE" threads=4 $FURTHER
+        env:
+          LIST: ${{ inputs.painters }}
+          PHOTOS: ${{ inputs.photos }}
+          SKIP: ${{ matrix.skip }}
+          MORE: ${{ inputs.more }}
+          FURTHER: ${{ inputs.exam_more }}
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exam-part-${{ matrix.skip }}
+          path: out/
+          retention-days: 10
