@@ -4,8 +4,10 @@
 
 It is what a step of painter_train.py does (the same edits, the same goals), but the noise itself is changed and no
 network: what is learned holds for this photo only. It begins with what a painter draws in one go, or with nothing.
-Where the people are nobody tells it: it goes by the answer of the finder among its AIs to the untouched photo (own=1),
-or works everywhere alike.
+Where the people are nobody tells it: it goes by the answer of a finder to the untouched photo (near=, which is only asked
+where they are; or, own=1, the first one among its AIs), or works everywhere alike.
+blur: the way every pixel should go is smoothed so far (pixels) before it is followed; coarse: the noise has cells of so many
+pixels. Both keep to what survives when an app makes the photo smaller and saves it anew.
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ from cloak.real.hard import finder_team  # noqa: E402
 from cloak.real.inside import Inside  # noqa: E402
 from cloak.real.pieces import Pieces, can  # noqa: E402
 from cloak.real.pointed import Pointed  # noqa: E402
+from cloak.transforms import gaussian_blur  # noqa: E402
 from cloak.visibility import allowed_map  # noqa: E402
 
 
@@ -35,13 +38,34 @@ class Spot:
     ready = {}  # the AIs, shared by all recipes
 
     def __init__(self, words):
-        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8)
+        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1)
         for word in words.split(";"):
             k, v = word.split("=", 1)
             self.how[k] = type(self.how[k])(v)
         names = self.how["ais"].split("+")
         self.cutters, self.finders = [n for n in names if n in R.MODELS], [n for n in names if n not in R.MODELS]
         self.met, self.net, self.took = names, None, []
+
+    @staticmethod
+    def _deep(sam, which):
+        """MobileSAM's inner pictures at several depths (which: 0 to 3 = the ends of its four stages, 4 = what it answers from)."""
+        encoder = sam.net.image_encoder
+        if not hasattr(sam, "kept"):
+            sam.kept = {}
+            for i, layer in enumerate(encoder.layers):
+                layer.blocks[-1].register_forward_hook(lambda m, x, out, i=i: sam.kept.__setitem__(i, out))
+
+        def maps(enc):
+            found = []
+            for i in which:
+                m = enc if i == 4 else sam.kept[i]
+                if m.ndim == 3:
+                    side = round(m.shape[1] ** 0.5)
+                    m = m.transpose(1, 2).reshape(m.shape[0], -1, side, side)
+                found.append(m)
+            return found
+
+        sam.feature_maps = maps
 
     def _eyes(self):
         for n in self.cutters:
@@ -56,6 +80,8 @@ class Spot:
             sam = Spot.ready[n].sam
             sam.feature_weight, sam.asked, sam.centred, sam.common = self.how["drown"], self.how["asked"], self.how["centred"], None
             sam.tricks(self.how["decay"], self.how["skip"])
+            if n == "mobilesam":
+                self._deep(sam, [int(i) for i in (self.how["deep"] or "4").split("+")])
         for n in self.finders:
             Spot.ready[n + " inside"].common = None  # (the average place so far: of this photo only)
         if self.how["start"] and self.net is None:
@@ -65,13 +91,19 @@ class Spot:
     def _people(self, photo):
         """What the first finder takes for the people of the untouched photo; all of it when there is none or it finds next to nothing."""
         h, w = photo.shape[-2:]
-        if self.finders and self.how["own"]:
+        guide = self.how["near"] or (self.finders[0] if self.finders and self.how["own"] else "")
+        if guide:
+            if guide not in Spot.ready:
+                (Spot.ready[guide],) = finder_team([guide])
             with torch.no_grad():
-                score = Spot.ready[self.finders[0]].score(photo).float()
+                score = Spot.ready[guide].score(photo).float()
             who = (F.interpolate(score, size=(h, w), mode="bilinear", align_corners=False) > 0).float()
             if who.mean() > 0.01:
                 return who
         return torch.ones(1, 1, h, w)
+
+    def _fine(self, held, photo):
+        return held if self.how["coarse"] < 2 else F.interpolate(held, size=photo.shape[-2:], mode="bilinear", align_corners=False)
 
     def paint(self, rgb, more=1.0, seed=0):
         how, eyes = self.how, self._eyes()
@@ -89,10 +121,13 @@ class Spot:
         threshold = torch.from_numpy(allowed_map(small).astype(np.float32))[None, None].clamp(min=1.0) if how["soften"] else None
         raw = raw.detach().requires_grad_(True)
         opt = torch.optim.Adam([raw], lr=how["rate"], betas=(how["keep"], 0.95))
+        if how["coarse"] > 1:
+            raw = F.avg_pool2d(raw.detach(), how["coarse"], ceil_mode=True).requires_grad_(True)
+            opt = torch.optim.Adam([raw], lr=how["rate"], betas=(how["keep"], 0.95))
         steps = max(1, how["looks"] // how["together"])
         for step in range(steps):
             opt.param_groups[0]["lr"] = how["rate"] * (1 - (1 - how["slow"]) * step / steps)
-            held = painter.Held.apply(raw)
+            held = self._fine(painter.Held.apply(raw), photo)
             noise = ((1 - painter.CHROMA) * painter.luma(held) + painter.CHROMA * held) * room
             now = (photo + noise).detach().clamp(0, 1).requires_grad_(True)
             pull, votes = torch.zeros_like(now), torch.zeros_like(now[:, :1])
@@ -108,11 +143,13 @@ class Spot:
             pull = pull / votes.clamp(min=1)
             if threshold is not None:
                 pull = pull + how["soften"] * P.pull_back(noise.detach(), threshold)
+            if how["blur"]:
+                pull = gaussian_blur(pull, torch.tensor(how["blur"]))
             (way,) = torch.autograd.grad(noise, raw, pull)
             far = raw.detach()
             raw.grad = way + way.abs().mean() * F.relu(far.abs() - 1.5) * far.sign()
             opt.step()
         self.took.append(time.time() - began)
         with torch.no_grad():
-            held = torch.tanh(raw)
+            held = self._fine(torch.tanh(raw), photo)
             return painter.laid_on(rgb, ((1 - painter.CHROMA) * painter.luma(held) + painter.CHROMA * held) * room, room)

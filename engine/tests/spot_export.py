@@ -1,0 +1,379 @@
+"""Writes down one look of a small cut-out AI at a piece of a photo, there and back, as an .onnx file: what the phone runs.
+
+    python spot_export.py <folder> mobilesam,efficientsam,sam2,efficientvit [check]
+
+A look has three inputs: the piece with noise and the one without (1 x 3 x 512 x 512, 0..1), and for some AIs where the
+piece lies in the photo. It gives back how far the noise is from its goal (cloak/real/base.py, drowned) and which way every
+pixel should go. PyTorch itself writes the list of steps, way back included; here each step becomes a step of the file,
+whatever does not depend on the inputs is worked out beforehand, and the weights are kept in half precision.
+check: the usual runner does the file, and both must give the same.
+"""
+from __future__ import annotations
+
+import hashlib
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+import run_real as R  # noqa: E402
+from cloak.real.base import drowned  # noqa: E402
+from cloak.real.pieces import Pieces  # noqa: E402
+from cloak.real.pointed import Pointed  # noqa: E402
+from onnx_check import CODES, field, place, setting, tensor  # noqa: E402
+
+SIDE = 512
+SAME = ("alias", "clone", "detach", "lift_fresh_copy", "contiguous")
+SHAPED = ("view", "_unsafe_view", "reshape", "unsqueeze", "squeeze", "flatten")
+BLANK = ("full", "full_like", "zeros", "zeros_like", "ones", "ones_like", "empty", "empty_like", "scalar_tensor", "arange")
+ONE_TO_ONE = {"erf": "Erf", "exp": "Exp", "sqrt": "Sqrt", "neg": "Neg", "tanh": "Tanh", "relu": "Relu", "sin": "Sin", "cos": "Cos", "abs": "Abs", "logical_not": "Not", "sign": "Sign", "sigmoid": "Sigmoid", "log": "Log"}
+PAIRS = {"mul": "Mul", "add": "Add", "sub": "Sub", "div": "Div"}
+ASKED = {"eq": "Equal", "le": "LessOrEqual", "lt": "Less", "ge": "GreaterOrEqual", "gt": "Greater"}
+
+
+class Sheet:
+    """The steps written so far. A value is a torch tensor (known beforehand) or the name of what a step gives."""
+
+    def __init__(self):
+        self.steps, self.fixed, self.count, self.held = [], {}, 0, {}
+
+    def fix(self, v, whole=False):
+        v = v.detach().cpu().numpy() if torch.is_tensor(v) else np.asarray(v, np.int64 if whole else np.float32)
+        v = np.ascontiguousarray(v).reshape(v.shape)
+        mark = lambda a: (a.dtype.str, a.shape, hashlib.sha1(a.tobytes()).digest())  # noqa: E731
+        key = mark(v)
+        if key not in self.held:
+            turned = self.held.get(mark(np.ascontiguousarray(v.T))) if v.ndim == 2 and v.size > 256 else None
+            self.held[key] = f"c{len(self.held)}"
+            if turned:  # the way back uses the same weights the other way round: they lie in the file once
+                self.steps.append(("Transpose", [turned], [self.held[key]], {"perm": [1, 0]}, ""))
+            else:
+                self.fixed[self.held[key]] = v
+        return self.held[key]
+
+    def add(self, kind, inputs, outs=1, domain="", **how):
+        self.count += 1
+        names = [f"s{self.count}" + ("" if outs == 1 else f"_{i}") for i in range(outs)]
+        self.steps.append((kind, [n if isinstance(n, str) else self.fix(n) for n in inputs], names, how, domain))
+        return names[0] if outs == 1 else names
+
+
+class Lazy:
+    """A value that would only be a smaller one repeated: most steps repeat it by themselves."""
+
+    def __init__(self, name, own, shape):
+        self.name, self.own, self.shape = name, own, shape
+
+
+def _translate(sheet, op, args, kwargs, at, out, name_of):
+    """One step of PyTorch as steps of the file. at: the shapes of the inputs (None: no tensor); out: PyTorch's own answer."""
+    base = op.split(".")[0].rstrip("_") if op not in ("_softmax.default", "_unsafe_view.default") else op.split(".")[0]
+    x, shapes = args[0] if args else None, [s for s in at if s is not None]
+    full = lambda v: name_of(v, True)  # noqa: E731
+    loose = lambda v: name_of(v, False)  # noqa: E731
+    if base in SAME or base == "_to_copy" or base == "to_copy":
+        return x
+    if base in SHAPED:
+        return sheet.add("Reshape", [full(x), sheet.fix(list(out.shape), True)])
+    if base == "permute":
+        return sheet.add("Transpose", [full(x)], perm=[d % out.ndim for d in args[1]])
+    if base == "expand":
+        return Lazy(full(x), shapes[0], tuple(out.shape)) if len(shapes[0]) == out.ndim else Lazy(sheet.add("Reshape", [full(x), sheet.fix([1] * (out.ndim - len(shapes[0])) + list(shapes[0]), True)]), (1,) * (out.ndim - len(shapes[0])) + tuple(shapes[0]), tuple(out.shape))
+    if base == "copy":
+        return args[1] if tuple(shapes[1]) == tuple(out.shape) else sheet.add("Expand", [full(args[1]), sheet.fix(list(out.shape), True)])
+    if base in PAIRS:
+        y, alpha = args[1], kwargs.get("alpha", args[2] if len(args) > 2 else 1)
+        own = [v.own if isinstance(v, Lazy) else tuple(v.shape) if torch.is_tensor(v) else () if isinstance(v, (int, float)) else at[i] for i, v in enumerate((x, y))]
+        x, y = (torch.tensor(float(v)) if isinstance(v, (int, float)) else v for v in (x, y))
+        if alpha != 1:
+            y = sheet.add("Mul", [loose(y), torch.tensor(float(alpha))])
+        what, got = sheet.add(PAIRS[base], [loose(x), loose(y)]), tuple(np.broadcast_shapes(*own))
+        return what if got == tuple(out.shape) else Lazy(what, got, tuple(out.shape))
+    if base in ONE_TO_ONE:
+        return Lazy(sheet.add(ONE_TO_ONE[base], [x.name]), x.own, x.shape) if isinstance(x, Lazy) else sheet.add(ONE_TO_ONE[base], [full(x)])
+    if base == "rsqrt":
+        return sheet.add("Reciprocal", [sheet.add("Sqrt", [full(x)])])
+    if base == "reciprocal":
+        return sheet.add("Reciprocal", [full(x)])
+    if base in ASKED:
+        if args[1] == float("-inf"):  # (is a row of an attention masked out altogether? There are no masks here)
+            return torch.zeros(out.shape, dtype=torch.bool)
+        return sheet.add(ASKED[base], [full(x), full(args[1]) if isinstance(args[1], (str, Lazy)) or torch.is_tensor(args[1]) else torch.tensor(float(args[1]))])
+    if base == "where":
+        if torch.is_tensor(x) and (x.all() or not x.any()):
+            v = args[1] if x.all() else args[2]
+            return v if torch.is_tensor(v) and v.shape == out.shape or isinstance(v, str) else sheet.add("Expand", [full(v), sheet.fix(list(out.shape), True)])
+        return sheet.add("Where", [loose(a) for a in args[:3]])
+    if base in ("mm", "bmm", "matmul"):
+        return sheet.add("MatMul", [full(x), full(args[1])])
+    if base == "addmm":
+        assert kwargs.get("alpha", 1) == 1 and kwargs.get("beta", 1) == 1
+        return sheet.add("Add", [sheet.add("MatMul", [full(args[1]), full(args[2])]), loose(x)])
+    if base == "gelu":
+        return sheet.add("Gelu" if kwargs.get("approximate", "none") == "none" else "FastGelu", [full(x)], domain="com.microsoft")
+    if base == "pow":
+        if not isinstance(args[1], (int, float)):
+            raise NotImplementedError(op)
+        if args[1] == 2:
+            return sheet.add("Mul", [full(x), full(x)])
+        if args[1] == 1:
+            return x
+        return sheet.add("Sqrt", [full(x)]) if args[1] == 0.5 else sheet.add("Pow", [full(x), torch.tensor(float(args[1]))])
+    if base in ("clamp_min", "clamp_max"):
+        return sheet.add("Max" if base == "clamp_min" else "Min", [full(x), torch.tensor(float(args[1]))])
+    if base == "clamp":
+        low, high = (list(args[1:]) + [None, None])[:2]
+        x = full(x)
+        x = x if low is None else sheet.add("Max", [x, torch.tensor(float(low))])
+        return x if high is None else sheet.add("Min", [x, torch.tensor(float(high))])
+    if base in ("sum", "mean"):
+        axes = [d % len(shapes[0]) for d in args[1]] if len(args) > 1 and args[1] is not None and len(args[1]) else list(range(len(shapes[0])))
+        keep = int(bool(args[2])) if len(args) > 2 else 0
+        if isinstance(x, Lazy) and all(x.own[d] == x.shape[d] for d in axes):
+            own = tuple(1 if d in axes else n for d, n in enumerate(x.own)) if keep else tuple(n for d, n in enumerate(x.own) if d not in axes)
+            what = sheet.add("ReduceSum", [x.name, sheet.fix(axes, True)], keepdims=keep) if base == "sum" else sheet.add("ReduceMean", [x.name], axes=axes, keepdims=keep)
+            return Lazy(what, own, tuple(out.shape))
+        return sheet.add("ReduceSum", [full(x), sheet.fix(axes, True)], keepdims=keep) if base == "sum" else sheet.add("ReduceMean", [full(x)], axes=axes, keepdims=keep)
+    if base == "_softmax" or base == "softmax":
+        return sheet.add("Softmax", [full(x)], axis=args[1] % out.ndim)
+    if base == "slice":
+        dim, start, end, step = (list(args[1:]) + [0, None, None, 1][len(args) - 1:])[:4]
+        n = shapes[0][dim]
+        start, end = 0 if start is None else start, n if end is None else min(end, n)
+        if start % n == 0 and end == n and step == 1:
+            return x
+        return sheet.add("Slice", [full(x)] + [sheet.fix([int(v)], True) for v in (start, end, dim % len(shapes[0]), step)])
+    if base == "select":
+        dim, i = args[1] % len(shapes[0]), args[2]
+        return sheet.add("Gather", [full(x), sheet.fix(np.int64(i % shapes[0][dim]), True)], axis=dim)
+    if base == "index":  # (a picture made larger by repeating its places: a row number for every new row, a column number for every new column)
+        rows, across = [v for v in args[1] if v is not None]
+        if len(args[1]) != 4 or args[1][0] is not None or args[1][1] is not None or rows.shape != (out.shape[2], 1) or across.numel() != out.shape[3]:
+            raise NotImplementedError(op)
+        return sheet.add("Gather", [sheet.add("Gather", [full(x), rows.flatten()], axis=2), across.flatten()], axis=3)
+    if base == "slice_scatter":
+        dim, start, end, step = (list(args[2:]) + [0, None, None, 1][len(args) - 2:])[:4]
+        n = shapes[0][dim]
+        start, end = (d if v is None else max(0, n + v) if v < 0 else min(v, n) for v, d in ((start, 0), (end, n)))
+        assert step == 1
+        if start == 0 and end == n:
+            return args[1]
+        if torch.is_tensor(x) and not x.any():
+            pads = [0] * (2 * out.ndim)
+            pads[dim], pads[out.ndim + dim] = start, n - end
+            return sheet.add("Pad", [full(args[1]), sheet.fix(pads, True)])
+        cut = lambda a, b: sheet.add("Slice", [full(x)] + [sheet.fix([int(v)], True) for v in (a, b, dim, 1)])  # noqa: E731
+        return sheet.add("Concat", ([cut(0, start)] if start else []) + [full(args[1])] + ([cut(end, n)] if end < n else []), axis=dim)
+    if base == "split_with_sizes":
+        return sheet.add("Split", [full(x), sheet.fix(list(args[1]), True)], outs=len(args[1]), axis=(args[2] if len(args) > 2 else 0) % len(shapes[0])) if len(args[1]) > 1 else [x]
+    if base == "cat":
+        return sheet.add("Concat", [full(v) for v in x], axis=(args[1] if len(args) > 1 else 0) % out.ndim)
+    if base == "constant_pad_nd":
+        pads, nd, x = [0] * (2 * out.ndim), out.ndim, full(x)
+        for i in range(len(args[1]) // 2):
+            pads[nd - 1 - i], pads[2 * nd - 1 - i] = args[1][2 * i], args[1][2 * i + 1]
+        value = args[2] if len(args) > 2 else 0
+        if any(p > 0 for p in pads):
+            x = sheet.add("Pad", [x, sheet.fix([max(p, 0) for p in pads], True)] + ([torch.tensor(float(value))] if value else []))
+        cut = [d for d in range(nd) if pads[d] < 0 or pads[nd + d] < 0]
+        if cut:
+            x = sheet.add("Slice", [x, sheet.fix([max(-pads[d], 0) for d in cut], True), sheet.fix([shapes[0][d] + max(pads[d], 0) + max(pads[nd + d], 0) - max(-pads[nd + d], 0) for d in cut], True), sheet.fix(cut, True)])
+        return x
+    if base == "convolution":
+        x, w, b, stride, pad, dilation, turned, spare, groups = args
+        two = lambda v: [int(v[0]), int(v[-1])]  # noqa: E731
+        if turned:
+            return sheet.add("ConvTranspose", [full(x), full(w)] + ([full(b)] if b is not None else []), strides=two(stride), pads=two(pad) * 2, dilations=two(dilation), group=groups, output_padding=two(spare))
+        return sheet.add("Conv", [full(x), full(w)] + ([full(b)] if b is not None else []), strides=two(stride), pads=two(pad) * 2, dilations=two(dilation), group=groups, kernel_shape=list(shapes[1][2:]))
+    if base == "convolution_backward":
+        g, x, w, _, stride, pad, dilation, turned, spare, groups, wanted = args
+        assert list(wanted) == [True, False, False], wanted
+        two = lambda v: [int(v[0]), int(v[-1])]  # noqa: E731
+        stride, pad, dilation, side = two(stride), two(pad), two(dilation), shapes[2][2:]
+        if turned:
+            return [sheet.add("Conv", [full(g), full(w)], strides=stride, pads=pad * 2, dilations=dilation, group=groups, kernel_shape=list(side)), None, None]
+        left = [shapes[1][2 + i] - ((shapes[0][2 + i] - 1) * stride[i] - 2 * pad[i] + dilation[i] * (side[i] - 1) + 1) for i in range(2)]
+        return [sheet.add("ConvTranspose", [full(g), full(w)], strides=stride, pads=pad * 2, dilations=dilation, group=groups, output_padding=left, kernel_shape=list(side)), None, None]
+    if base == "native_batch_norm":
+        x, w, b, mean, var, training, _, eps = args
+        assert not training
+        k = (1 if w is None else w) / torch.sqrt(var + eps)
+        side = (1, -1) + (1,) * (len(shapes[0]) - 2)
+        return [sheet.add("Add", [sheet.add("Mul", [full(x), k.reshape(side)]), ((0 if b is None else b) - mean * k).reshape(side)]), None, None]
+    if base == "native_layer_norm":
+        x, shape, w, b, eps = args
+        return sheet.add("LayerNormalization", [full(x), full(w) if w is not None else torch.ones(shape)] + ([full(b)] if b is not None else []), outs=3, axis=-len(shape), epsilon=float(eps))
+    if base in ("max_pool2d_with_indices", "max_pool2d_with_indices_backward"):
+        back = base.endswith("backward")
+        x, side, stride = (args[1], args[2], args[3]) if back else (args[0], args[1], args[2] if len(args) > 2 and args[2] else args[1])
+        side, stride = [int(side[0]), int(side[-1])], [int(stride[0]), int(stride[-1])]
+        best = sheet.add("MaxPool", [full(x)], outs=2, kernel_shape=side, strides=stride)
+        return best if not back else sheet.add("MaxUnpool", [full(args[0]), best[1], sheet.fix(list(out.shape), True)], kernel_shape=side, strides=stride)
+    if base == "upsample_nearest2d_backward":
+        ky, kx = shapes[0][2] // out.shape[2], shapes[0][3] // out.shape[3]
+        assert shapes[0][2:] == (ky * out.shape[2], kx * out.shape[3])
+        return sheet.add("Mul", [sheet.add("AveragePool", [full(args[0])], kernel_shape=[ky, kx], strides=[ky, kx]), torch.tensor(float(ky * kx))])
+    if base.startswith(("upsample_", "_upsample_")):  # each side by itself: every new pixel is a fixed mixture of old ones
+        back = base.endswith("backward")
+        size, was = (args[1], args[2][2:]) if back else (args[1], shapes[0][2:])
+        if list(size) == list(was):
+            return x
+        how = "bicubic" if "bicubic" in base else "bilinear" if "bilinear" in base else "nearest"
+        about = dict(mode=how, antialias="_aa" in base, align_corners=bool(args[3] if back else args[2])) if how != "nearest" else dict(mode=how)
+        down = F.interpolate(torch.eye(was[0]).reshape(1, was[0], was[0], 1).expand(1, was[0], was[0], 2), size=(size[0], 2), **about)[0, :, :, 0]  # old x new
+        over = F.interpolate(torch.eye(was[1]).reshape(1, was[1], 1, was[1]).expand(1, was[1], 2, was[1]), size=(2, size[1]), **about)[0, :, 0, :]
+        first, second = (down, over.t()) if back else (down.t(), over)
+        return sheet.add("MatMul", [sheet.add("MatMul", [first.contiguous(), full(x)]), second.contiguous()])
+    raise NotImplementedError(op)
+
+
+def _given(v):
+    """Is it known beforehand?"""
+    return v is None or torch.is_tensor(v) or isinstance(v, (list, tuple)) and all(_given(one) for one in v)
+
+
+def written(look, examples, names):
+    """The .onnx file of what `look` does with inputs like the examples."""
+    from torch._decomp import core_aten_decompositions
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    with sdpa_kernel(SDPBackend.MATH):
+        module = make_fx(look, decomposition_table=core_aten_decompositions(), tracing_mode="real")(*examples)
+    module.graph.eliminate_dead_code()
+    sheet, now, known = Sheet(), {}, {}
+    last = {}
+    for n in module.graph.nodes:
+        for a in n.all_input_nodes:
+            last[a] = n
+    feeds, order = {}, iter(zip(names, examples))
+
+    def name_of(v, full):
+        if isinstance(v, Lazy):
+            return sheet.add("Expand", [v.name, sheet.fix(list(v.shape), True)]) if full and v.own != v.shape else v.name
+        return sheet.fix(v) if torch.is_tensor(v) else v
+
+    for n in module.graph.nodes:
+        if n.op == "placeholder":
+            name, v = next(order)
+            now[n], known[n] = v.detach(), name
+            feeds[name] = v
+        elif n.op == "get_attr":
+            now[n] = known[n] = getattr(module, n.target)
+        elif n.op == "output":
+            last_ones = [known[a] for a in n.args[0]]
+        else:
+            real = lambda v: now[v] if isinstance(v, torch.fx.Node) else v  # noqa: E731
+            args, kwargs = torch.fx.map_arg(n.args, real), torch.fx.map_arg(n.kwargs, real)
+            with torch.no_grad():
+                now[n] = n.target(*args, **kwargs)
+            op = getattr(n.target, "__name__", str(n.target)) if n.target.__module__ == "_operator" else str(n.target).replace("aten.", "")
+            fresh = op.split(".")[0] in BLANK or all(_given(known[a]) for a in n.all_input_nodes)
+            if fresh:
+                known[n] = now[n].float() if torch.is_tensor(now[n]) and now[n].dtype == torch.float64 else now[n]
+            elif op == "getitem":
+                known[n] = known[n.args[0]][n.args[1]]
+            else:
+                shapes = [tuple(now[a].shape) if isinstance(a, torch.fx.Node) and torch.is_tensor(now[a]) else None for a in n.args]
+                told = lambda v: known[v]  # noqa: E731
+                known[n] = _translate(sheet, op, torch.fx.map_arg(n.args, told), torch.fx.map_arg(n.kwargs, told), shapes, now[n], name_of)
+        for a in n.all_input_nodes:
+            if last[a] is n:
+                del now[a]
+    ends = {}
+    for name, v in zip(("goal", "way"), last_ones):
+        sheet.steps.append(("Identity", [name_of(v, True)], [name], {}, ""))
+        ends[name] = CODES[np.dtype(np.float32)]
+    return sheet, feeds, ends
+
+
+def packed(sheet, feeds, ends, half=True):
+    """The bytes of the file: only what the answers need, the larger numbers in half precision."""
+    needed, steps = set(ends), []
+    for kind, ins, outs, how, domain in reversed(sheet.steps):
+        if needed & set(outs):
+            steps.append((kind, ins, outs, how, domain))
+            needed |= set(ins)
+    steps.reverse()
+    fixed, more = {}, []
+    for name, v in sheet.fixed.items():
+        if name not in needed:
+            continue
+        if half and v.dtype == np.float32 and v.size > 256 and np.abs(v).max() < 60000:
+            fixed[name + "h"] = v.astype(np.float16)
+            more.append(("Cast", [name + "h"], [name], {"to": 1}, ""))
+        else:
+            fixed[name] = v
+    graph = b"".join(field(1, b"".join(field(1, n) for n in ins) + b"".join(field(2, n) for n in outs) + field(4, kind)
+                           + b"".join(field(5, setting(k, v)) for k, v in how.items()) + (field(7, domain) if domain else b"")) for kind, ins, outs, how, domain in more + steps)
+    graph += field(2, "look") + b"".join(field(5, tensor(n, v)) for n, v in fixed.items())
+    graph += b"".join(field(11, place(n, CODES[np.dtype(np.float32)], v.shape)) for n, v in feeds.items()) + b"".join(field(12, place(n, kind)) for n, kind in ends.items())
+    return field(1, 8) + field(7, graph) + field(8, field(1, "") + field(2, 17)) + field(8, field(1, "com.microsoft") + field(2, 1)), len(steps)
+
+
+def look_of(name, centred=1.0):
+    """One look of a cut-out AI at a piece, as a function of tensors alone; and its AI."""
+    sam = Pieces(Pointed(R.MODELS[name](), seed=1, face=True)).sam
+    sam._read = lambda y, live: sam._reading(y, (SIDE, SIDE))
+    for m in sam.net.modules():
+        for p in m._parameters.values():
+            if p is not None:
+                p.requires_grad_(False)
+
+    def inner(x):
+        sam._seen = None
+        found = [v.float() for v in sam.features(x)]
+        sam._seen = None
+        return found
+
+    def look(noised, clean):
+        found, before = inner(noised), inner(clean)
+        goal = drowned(found, before, [v.detach().mean((2, 3), keepdim=True) for v in found], centred)
+        (way,) = torch.autograd.grad(goal, noised)
+        return goal, way
+
+    return look, sam
+
+
+def main():
+    folder, names, check = Path(sys.argv[1]), sys.argv[2].split(","), "check" in sys.argv[3:]
+    folder.mkdir(parents=True, exist_ok=True)
+    torch.set_num_threads(3)
+    torch.manual_seed(0)
+    small = F.interpolate(torch.rand(1, 3, 40, 40), size=(SIDE, SIDE), mode="bicubic").clamp(0, 1)
+    noised = (small + 0.06 * torch.randn_like(small)).clamp(0, 1).requires_grad_(True)
+    for name in names:
+        began = time.time()
+        look, sam = look_of(name)
+        data, count = packed(*written(look, (noised, small), ("noised", "clean")), half="whole" not in sys.argv[3:])
+        file = folder / f"look_{name}.onnx"
+        file.write_bytes(data)
+        print(f"{name}: {count} steps, {len(data) / 1e6:.1f} MB, written in {time.time() - began:.0f} s", flush=True)
+        if check:
+            import onnxruntime
+
+            options = onnxruntime.SessionOptions()
+            options.intra_op_num_threads = 3
+            options.log_severity_level = 3
+            net = onnxruntime.InferenceSession(str(file), options, providers=["CPUExecutionProvider"])
+            feeds = {"noised": noised.detach().numpy(), "clean": small.numpy()}
+            took = []
+            for _ in range(3):
+                began = time.time()
+                goal, way = net.run(["goal", "way"], feeds)
+                took.append(time.time() - began)
+            began = time.time()
+            wanted, right = look(noised, small)
+            print(f"  goal {float(goal):.5f}, PyTorch {float(wanted):.5f}; the way back differs by {float(np.abs(way - right.numpy()).max() / right.abs().max()):.1e} of its largest number;"
+                  f" {min(took):.2f} s a look, PyTorch {time.time() - began:.2f} s", flush=True)
+
+
+if __name__ == "__main__":
+    main()
