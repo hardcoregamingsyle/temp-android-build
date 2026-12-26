@@ -57,12 +57,21 @@ jobs:
           echo "the C code lies where 16 KB phones want it"
           for f in app/out/lib/*/*.so; do echo "$f"; readelf -lW "$f" | grep LOAD | awk '{print $NF}' | sort -u; done
           ls -l app/out/*.apk app/out/lib/*/*.so
+      - name: The file for a phone leaves out the part only the test computers need (x86)
+        run: |
+          BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          cp app/out/unsigned.apk app/out/arm.apk && zip -q -d app/out/arm.apk 'lib/x86_64/*'
+          "$BT/zipalign" -f -P 16 4 app/out/arm.apk app/out/aligned-arm.apk
+          "$BT/zipalign" -c -P 16 4 app/out/aligned-arm.apk
+          unzip -l app/out/aligned-arm.apk | grep " lib/"
+          ls -l app/out/aligned*.apk
       - uses: actions/upload-artifact@v7
         with:
           name: apk
           path: |
             app/out/cloak.apk
             app/out/aligned.apk
+            app/out/aligned-arm.apk
           retention-days: 5
 
   phone:

@@ -13,6 +13,9 @@ asked: the share of looks at which an AI is also asked for the person (clicks, a
 answers. scraps: it should answer with a small scrap then, not with nothing: an app that gets nothing takes the whole photo.
 fdrown: how much a finder's inner picture counts (-1: as much as a cut-out AI's); with 0 it no longer pulls once it has lost
 the people. again: every AI sees a view so many times in a row (its reading without noise is needed only once).
+hard: from the third round on they no longer take turns: who still finds more of the person is asked more often. fit: wide
+counts only for people who are larger than a piece (half of the longer side); of others a piece shows all there is.
+loud: the noise may be so many times as large (the app's Strong).
 """
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ class Spot:
     ready = {}  # the AIs, shared by all recipes
 
     def __init__(self, words):
-        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1, wide=0.0, scraps=0, fdrown=-1.0, again=1)
+        self.how = dict(ais="mobilesam", looks=16, start="", rate=0.2, slow=0.3, centred=1.0, drown=1.0, asked=0.0, deep="", plain=0.4, cleaned=0.0, soften=0.0, own=1, decay=1.0, skip=1.0, together=1, keep=0.8, near="", blur=0.0, coarse=1, wide=0.0, scraps=0, fdrown=-1.0, again=1, hard=0, fit=0, loud=1.0)
         for word in words.split(";"):
             k, v = word.split("=", 1)
             self.how[k] = type(self.how[k])(v)
@@ -118,7 +121,7 @@ class Spot:
         rng = np.random.default_rng(seed)
         torch.manual_seed(int(rng.integers(1 << 31)))
         photo = painter.working_copy(rgb)
-        room = painter.allowance(photo) * more
+        room = painter.allowance(photo) * more * how["loud"]
         if self.net is None:
             raw = torch.randn_like(photo) * 0.1
         else:
@@ -132,7 +135,12 @@ class Spot:
         if how["coarse"] > 1:
             raw = F.avg_pool2d(raw.detach(), how["coarse"], ceil_mode=True).requires_grad_(True)
             opt = torch.optim.Adam([raw], lr=how["rate"], betas=(how["keep"], 0.95))
-        steps, states = max(1, how["looks"] // how["together"]), {}
+        steps, states, holds = max(1, how["looks"] // how["together"]), {}, np.ones(len(eyes))
+        if how["fit"]:
+            ys, xs = np.nonzero(who[0, 0].numpy())
+            size = max(np.ptp(ys), np.ptp(xs)) / max(photo.shape[-2:])
+            for n in self.cutters:
+                Spot.ready[n].wide = how["wide"] * min(1.0, max(0.0, (size - 0.5) / 0.2))
         for step in range(steps):
             opt.param_groups[0]["lr"] = how["rate"] * (1 - (1 - how["slow"]) * step / steps)
             held = self._fine(painter.Held.apply(raw), photo)
@@ -141,6 +149,8 @@ class Spot:
             pull, votes = torch.zeros_like(now), torch.zeros_like(now[:, :1])
             for k in range(how["together"]):
                 turn, number = divmod(step * how["together"] + k, len(eyes))
+                if how["hard"] and turn > 1:
+                    number = int(rng.choice(len(eyes), p=(holds + 0.1) / (holds + 0.1).sum()))
                 eye, chance = eyes[number], rng
                 if turn % how["again"]:  # the same view as last time
                     chance = np.random.default_rng(0)
@@ -148,7 +158,8 @@ class Spot:
                 else:
                     states[number] = rng.bit_generator.state
                 drown = how["fdrown"] if how["fdrown"] >= 0 and eye.name in self.finders else how["drown"]
-                part, _ = P.one_look(now, photo, who, who, eye, chance, how["cleaned"], False, how["plain"], Spot.ready.get(eye.name + " inside"), drown, how["asked"], scraps=how["scraps"], centred=how["centred"])
+                part, still = P.one_look(now, photo, who, who, eye, chance, how["cleaned"], False, how["plain"], Spot.ready.get(eye.name + " inside"), drown, how["asked"], scraps=how["scraps"], centred=how["centred"])
+                holds[number] = 0.5 * holds[number] + 0.5 * still
                 if part.requires_grad:
                     (way,) = torch.autograd.grad(part, now)
                     seen = (way.abs().amax(1, keepdim=True) > 0).float()  # (a cut-out AI saw a piece only)

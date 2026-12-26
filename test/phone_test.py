@@ -398,8 +398,10 @@ def one_photo(api, folder):
         ask = wait(r"send you notifications", seconds=30)
         check("asks once whether it may send messages", ask)
         wait("^allow$").tap()
-    wait("left$", seconds=EACH, id="status")
-    shot("one_working")
+    # How long it still takes is only said after some seconds of work: with very few looks the photo is done first.
+    if int(RECIPE["looks"]) >= 24:
+        wait("left$", seconds=EACH, id="status")
+        shot("one_working")
     new = arrived(before, 1, EACH)
     check("a picked 12-megapixel photo is saved in Pictures/Cloak", len(new) == 1, f"{time.time() - began:.0f} s with all the tapping")
     wait("^Share the protected photo$", seconds=30)
@@ -543,7 +545,9 @@ def enough(api, folder):
         button.tap()
         time.sleep(12)
     sh("cmd statusbar collapse", check=False)
-    check("so does the one in the message", button is not None and gallery() == before and "Protecting your photos" not in notices(), notices())
+    # With few looks the first photo may be done before anybody can press: then only the second is left undone.
+    done = len([n for n in gallery() if n not in before])
+    check("so does the one in the message", button is not None and done < 2 and "Protecting your photos" not in notices(), (done, notices()))
 
 
 def a_person(api, folder):
