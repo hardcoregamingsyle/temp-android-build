@@ -86,6 +86,14 @@
             android:text="@string/truth"
             android:textSize="15sp" />
 
+        <Button
+            android:id="@+id/safer"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/safer" />
+
         <Switch
             android:id="@+id/by_itself"
             android:layout_width="match_parent"

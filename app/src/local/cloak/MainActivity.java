@@ -137,6 +137,16 @@ public class MainActivity extends Activity {
                 share(WorkService.made());
             }
         });
+        findViewById(R.id.safer).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(R.string.safer)
+                        .setMessage(getText(R.string.safer_steps))
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
+        });
         RadioGroup strengths = findViewById(R.id.strengths);
         String strength = prefs.strength();
         strengths.check("gentle".equals(strength) ? R.id.gentle

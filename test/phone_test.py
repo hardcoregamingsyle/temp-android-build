@@ -384,6 +384,10 @@ def first_look(api):
     check("the clock at the top can be read", *clock_can_be_read())
     check("normal strength is picked", look(id="normal", nodes=now).checked and not look(id="strong", nodes=now).checked)
     check("it says what it cannot promise", look("does not stop deepfakes", nodes=now))
+    wait(id="safer", scrolling=True).tap()
+    check("and which steps help more", wait("Sharing and reuse", seconds=15))
+    shot("what_helps")
+    wait("^OK$").tap()
 
 
 def one_photo(api, folder):

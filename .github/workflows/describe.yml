@@ -1,0 +1,67 @@
+name: describe
+
+# Do AIs that describe pictures in words still see a person in the protected photos? Public photos, openly licensed
+# AIs; nothing is edited or drawn. Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      painter_run:
+        description: 'number of the run of "fast" whose painter is asked about'
+        required: true
+      painter:
+        description: 'its name there'
+        required: true
+      photos:
+        description: 'photos in all'
+        default: '12'
+      more:
+        description: 'strength, 1 = as taught'
+        default: '1.0'
+      travels:
+        description: 'edits, as "nothing,app_upload"'
+        default: 'nothing,app_upload'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  describe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - run: python3 ci/get_describers.py models
+      - uses: actions/download-artifact@v8
+        with:
+          name: painter-${{ inputs.painter }}
+          path: made
+          run-id: ${{ inputs.painter_run }}
+          github-token: ${{ github.token }}
+      - run: python3 -I ci/get_practice.py exam exam "$((PHOTOS * 3))"
+        env:
+          PHOTOS: ${{ inputs.photos }}
+      - name: Ask them
+        run: |
+          case "$NAME" in *[!A-Za-z0-9_-]*|"") echo "odd name"; exit 1;; esac
+          cd engine
+          python -u tests/painter_masks.py ../exam threads=4
+          python -u tests/reader_exam.py ../exam ../out "painters=$NAME:../made/painter.pt" "photos=$PHOTOS" "more=$MORE" "travels=$TRAVELS" threads=4
+        env:
+          NAME: ${{ inputs.painter }}
+          PHOTOS: ${{ inputs.photos }}
+          MORE: ${{ inputs.more }}
+          TRAVELS: ${{ inputs.travels }}
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: describe-${{ inputs.painter }}
+          path: out/
+          retention-days: 10
