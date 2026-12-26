@@ -1,0 +1,63 @@
+name: painter in C
+
+# Does the phone's C code draw the same picture as the Python it was written after, on both kinds of
+# processors, without touching memory it should not? Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      painter_run:
+        description: 'number of a run of "fast" whose painter is used (empty: random numbers)'
+        default: ''
+      painter:
+        description: 'its name there'
+        default: 'base4'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  same:
+    name: ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: |
+          pip install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95
+          lscpu | grep -E "^Model name|^CPU\(s\)"
+          clang --version | head -n 1
+      - name: The painter
+        if: inputs.painter_run != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: painter-${{ inputs.painter }}
+          path: made
+          run-id: ${{ inputs.painter_run }}
+          github-token: ${{ github.token }}
+      - name: The same picture?
+        run: |
+          clang -O3 -ffp-contract=fast -Wall -Wextra -Werror -shared -fPIC app/native/painter.c -lm -lpthread -o libpainter.so
+          python engine/tests/painter_phone.py libpainter.so $(ls made/painter.pt 2>/dev/null)
+        env:
+          PYTHONWARNINGS: ignore
+      - name: Does it keep to its own memory?
+        run: |
+          python - <<'E'
+          import sys; sys.path[:0] = ["engine", "engine/tests"]
+          import torch, painter_export
+          from cloak import painter
+          torch.manual_seed(5); painter_export.write(painter.Painter(16, (1, 2, 1, 1), 24), "small.bin")
+          E
+          clang -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iapp/native test/painter_try.c app/native/painter.c -lm -lpthread -o try && ./try small.bin
+          clang -g -O1 -fsanitize=thread -Iapp/native test/painter_try.c app/native/painter.c -lm -lpthread -o try && (setarch -R ./try small.bin || ./try small.bin)
