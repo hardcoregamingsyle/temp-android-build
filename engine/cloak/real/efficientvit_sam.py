@@ -129,7 +129,7 @@ class EfficientVitSam(RealSam):
         return [masks[:, i : i + 1] for i in range(masks.shape[1])]
 
     def _candidates(self, enc, points, box):
-        scale = PROMPT_SIZE / self.input_size
+        scale = PROMPT_SIZE / type(self).input_size  # (a piece of a photo, see pieces.py, is half the size in both)
         clicks, rect = None, None
         if points is not None:
             xy = enc.new_tensor(points).view(1, -1, 2) * scale

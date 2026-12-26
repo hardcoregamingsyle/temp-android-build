@@ -19,6 +19,10 @@ nothing: the machine goes on alone and hands it in next time. until= is the mome
 
 An AI is asked the more often the more of the person it still finds; with thrift= above 0 also
 the less often the longer it takes (its odds are divided by its seconds to that power).
+
+pieces=1: the cut-out AIs read a piece of the photo instead of all of it (cloak/real/pieces.py), several times as quick.
+check=: every so many seconds the same questions about the same few photos, which are kept out of the practice:
+how well the cut-outs still match the person (1 = exactly). Only this tells whether something is learned.
 """
 from __future__ import annotations
 
@@ -41,15 +45,19 @@ sys.path.insert(0, str(HERE))
 import run_real as R  # noqa: E402
 from cloak import finder_pass as L, painter, transforms as T  # noqa: E402
 from cloak.real.hard import finder_team  # noqa: E402
+from cloak.real.pieces import Pieces, can  # noqa: E402
 from cloak.real.pointed import Pointed  # noqa: E402
 from cloak.scrubbed import scrubbed  # noqa: E402
+from cloak.verify import predict_all  # noqa: E402
 from cloak.visibility import allowed_map  # noqa: E402
 
 PEOPLE, FACE = 7, 8  # the map of the people: number of the person (1, 2, 3), plus 8 on a face
 CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
-                pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20)
+                pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20,
+                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=30.0, check=0.0, check_photos=4, only_skin=0)
+MARGIN = 32  # pixels round a piece that are edited with it and then cut off
 
 
 def settings(argv):
@@ -59,29 +67,41 @@ def settings(argv):
     return {k: type(v)(given.get(k, v)) for k, v in DEFAULTS.items()}
 
 
-def one_look(now, outline, everybody, eye, rng, cleaned, fast=False):
+def one_look(now, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15):
     """One practice AI looks at the picture through one random edit: (what to bring down, the share of the person it still finds)."""
-    own = getattr(eye, "own_ways", False)
+    own, small = getattr(eye, "own_ways", False), isinstance(eye, Pieces)
     look, who, shrink = now, outline if own else everybody, None  # (somebody points at one person; a finder takes everybody)
-    roll = rng.random()
-    if roll >= L.MOVED_LOOKS["plain"] + L.MOVED_LOOKS["upload"]:
+    roll = (rng.random() - plain) / max(1e-9, 1.0 - plain)  # below 0: as it is; of the others a third only uploaded, two thirds moved
+    if roll >= L.MOVED_LOOKS["upload"] / (1.0 - L.MOVED_LOOKS["plain"]):
         look, who = L._moved(look, who, rng)
         uploaded = rng.random() < L.MOVED_LOOKS["upload_moved"]
     else:
-        uploaded = roll >= L.MOVED_LOOKS["plain"]
+        uploaded = roll >= 0
+    if small:
+        place = eye.pick(look, who, rng)
+        if place is None:
+            return now.new_zeros(()), 0.0  # nobody is left in this look
+        (top, bottom, left, right), (h, w) = place, look.shape[-2:]
+        off = min(MARGIN, top), min(MARGIN, h - bottom), min(MARGIN, left), min(MARGIN, w - right)
+        look = look[..., top - off[0] : bottom + off[1], left - off[2] : right + off[3]]
+        who = who[..., top:bottom, left:right]
     if uploaded:
         look = T.upload(look, torch.from_numpy(rng.random(T.P_LEN).astype(np.float32)))
     if rng.random() < cleaned:
         look = scrubbed(look, L.CLEANER[0] + (L.CLEANER[1] - L.CLEANER[0]) * rng.random())
+    if small:
+        look = look[..., off[0] : off[0] + bottom - top, off[2] : off[2] + right - left]
     on_face, who = (who > 1.5).float(), who.clamp(max=1)
-    if own:
+    if small:
+        pass
+    elif own:
         eye.outline, eye.face = who, on_face
     elif rng.random() < L.MOVED_LOOKS["other_shrink"]:
         shrink = L._another_shrink(rng, eye.side)
     if getattr(eye, "tapped", False):
         eye.tap = L._tap_on(who, rng)
     with torch.autocast("cpu", torch.bfloat16, enabled=fast):
-        score = eye.score(look) if shrink is None else eye.score_at(shrink(look))
+        score = eye.score(look, who, on_face) if small else eye.score(look) if shrink is None else eye.score_at(shrink(look))
         if own:
             return eye.against(score)
     score = score.float()
@@ -101,10 +121,11 @@ def wish(part, now):
 class Photos:
     """The practice photos of this machine, in a new order every round, framed a little differently every time."""
 
-    def __init__(self, folder, rng, most=0):
+    def __init__(self, folder, rng, most=0, aside=0):
         self.folder, self.rng, self.order = Path(folder), rng, []
         self.names = sorted(n for f in self.folder.glob("kept_*.json") for n in json.loads(f.read_text()))
         self.names = self.names[:most] if most else self.names
+        self.aside, self.names = self.names[:aside], self.names[aside:]  # (never practised on)
 
     def next(self):
         rng = self.rng
@@ -142,6 +163,45 @@ def outlines(who, rng):
     return [torch.from_numpy((you * (1.0 + f)).astype(np.float32))[None, None] for you, f in both]
 
 
+class Check:
+    """The same questions about the same few photos every time: how well do the cut-outs still match the person?"""
+
+    def __init__(self, photos, cutters, strength=1.0):
+        self.sams, self.strength, self.began, self.shown = {n: R.MODELS[n]() for n in cutters}, strength, time.time(), []
+        for name in photos.aside:
+            rgb = R.load_photo(photos.folder / f"{name}.jpg", painter.CANVAS)
+            who = np.asarray(Image.open(photos.folder / f"{name}.png").convert("L")) & PEOPLE
+            h, w = rgb.shape[:2]
+            side = max(h, w)
+            real = np.zeros((side, side), bool)
+            real[:h, :w] = who == 1
+            if real.sum() > 400:
+                self.shown.append((painter.working_copy(rgb), real, [q for asks in R.pointing(real).values() for q in asks[:1]]))
+        self.before = self.ask(None)
+
+    @torch.no_grad()
+    def ask(self, net):
+        found = {}
+        for photo, real, questions in self.shown:
+            picture = photo
+            if net is not None:
+                noise, _ = painter.drawn(net, photo, painter.allowance(photo) * self.strength)
+                picture = ((photo + noise).clamp(0, 1) * 255).round() / 255
+            h, w = photo.shape[-2:]
+            square = F.pad(picture, (0, len(real) - w, 0, len(real) - h))
+            for n, sam in self.sams.items():
+                for points, box in questions:
+                    mask = predict_all(sam, square, points, box)[0]
+                    found.setdefault(n, []).append(float((mask & real).sum() / max(1, (mask | real).sum())))
+                sam._seen = None
+        return found
+
+    def say(self, net):
+        now = self.ask(net)
+        print(f"check at {(time.time() - self.began) / 60:.0f} min, on {len(self.shown)} photos kept aside, 100 = cut out exactly: "
+              + ", ".join(f"{n} {100 * np.mean(v):.0f} (untouched {100 * np.mean(self.before[n]):.0f})" for n, v in now.items()), flush=True)
+
+
 def pull_back(noise, threshold):
     """The pull towards noise the eye does not see (as in engine.py): stronger the more a change shows, soft broad shapes most."""
     with torch.no_grad():
@@ -167,7 +227,7 @@ def beginning(how):
         print(f"going on from {how['start']}: {notes}", flush=True)
         return net
     torch.manual_seed(1234)
-    return painter.Painter(how["width"], tuple(int(d) for d in how["depths"].split("-")))
+    return painter.Painter(how["width"], tuple(int(d) for d in how["depths"].split("-")), skin=how["skin"])
 
 
 class Swap:
@@ -287,15 +347,20 @@ def main():
     net = beginning(how)
     rng = np.random.default_rng([how["seed"], how["worker"]])
     torch.manual_seed(int(rng.integers(1 << 31)))
-    photos = Photos(folder, rng, how["photos"])
+    photos = Photos(folder, rng, how["photos"], how["check_photos"] if how["check"] else 0)
     cutters, finders = ([n for n in how[k].split(",") if n] for k in ("cutters", "finders"))
     R.with_extra(cutters)
     eyes = [Pointed(R.MODELS[n](), seed=int(rng.integers(1 << 30)), face=True) for n in cutters] + (finder_team(finders) if finders else [])
+    check = Check(photos, cutters) if how["check"] else None
+    if how["pieces"]:
+        eyes = [Pieces(e) if isinstance(e, Pointed) and can(e.sam) else e for e in eyes]
     practised = sorted({*cutters, *finders, *met_before(how)})
     print(f"worker {how['worker']}: {len(photos.names)} photos, {len(cutters)} cut-out AIs, {len(finders)} finders, painter of {sum(p.numel() for p in net.parameters()) / 1e6:.1f} M numbers", flush=True)
     fast = quicker(eyes, photos, rng) if how["half"] == "auto" else set()
-    rest = [p for name, p in net.named_parameters() if name != "wall"]
-    opt = torch.optim.AdamW([{"params": rest, "pace": 1.0}, {"params": [net.wall], "pace": how["wall_lr"]}], lr=how["lr"], betas=(0.9, 0.99), weight_decay=0.01)
+    rest = [p for name, p in net.named_parameters() if name not in ("wall", "skin")]
+    groups = [] if how["only_skin"] else [{"params": rest, "pace": 1.0}, {"params": [net.wall], "pace": how["wall_lr"]}]
+    groups += [] if net.skin is None else [{"params": [net.skin], "pace": how["skin_lr"], "weight_decay": 0.0}]
+    opt = torch.optim.AdamW(groups, lr=how["lr"], betas=(0.9, 0.99), weight_decay=0.01)
     left = {e.name: 1.0 for e in eyes}  # the share of the person each AI saw in its latest looks
     swap = None
     if how["shelf"]:
@@ -303,7 +368,7 @@ def main():
 
         swap = Swap(Shelf(how["shelf"]), how["worker"], out, net, how["wait"], practised)
     began = swapped = said = time.time()
-    end, step, seen, took, log = how["until"] or began + 60 * how["minutes"], 0, {}, {}, []
+    end, step, seen, took, log, parts, checked = how["until"] or began + 60 * how["minutes"], 0, {}, {}, [], {}, began
     while time.time() < end:
         step += 1
         done = 1 - (end - time.time()) / (60 * how["minutes"])  # (on the common clock when there is one)
@@ -323,7 +388,9 @@ def main():
             odds = np.array([(left[e.name] + L.SPARE) / (np.mean(took[e.name][-30:]) if e.name in took else usual) ** how["thrift"] for e in group])
             eye = group[int(rng.choice(len(group), p=odds / odds.sum()))]
             looked = time.time()
-            part, still = one_look(now, one, everybody, eye, rng, how["cleaned"], eye.name in fast)
+            pointed = eye in eyes[: len(cutters)]
+            part, still = one_look(now, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"])
+            parts.setdefault(pointed, []).append(float(part))
             left[eye.name] += 0.1 * (still - left[eye.name])
             seen.setdefault(eye.name, []).append(still)
             way = wish(part, now)
@@ -350,8 +417,12 @@ def main():
                 size = float(-10 * torch.log10(noise.pow(2).mean() + 1e-12))
             log.append(size + 20 * math.log10(more))
             groups = [np.mean([v for e in g for v in seen.get(e.name, [])] or [np.nan]) for g in (eyes[: len(cutters)], eyes[len(cutters) :])]
-            print(f"{time.time() - began:6.0f}s step {step}: still found {100 * groups[0]:.0f} (cut-outs) {100 * groups[1]:.0f} (finders) in 100, noise {np.mean(log[-5:]):.1f} dB, {(time.time() - said) / how['say']:.1f} s a step", flush=True)
-            seen, said = {}, time.time()
+            asked = ", ".join(f"{np.mean(parts[k]):.2f} ({n})" for k, n in ((True, "cut-outs"), (False, "finders")) if k in parts)
+            print(f"{time.time() - began:6.0f}s step {step}: still found {100 * groups[0]:.0f} (cut-outs) {100 * groups[1]:.0f} (finders) in 100, noise {np.mean(log[-5:]):.1f} dB, {(time.time() - said) / how['say']:.1f} s a step, to bring down {asked}", flush=True)
+            seen, said, parts = {}, time.time(), {}
+        if check and time.time() - checked > how["check"]:
+            check.say(net)
+            checked = time.time()
         if step % 60 == 0:  # (should the machine be stopped, not everything is lost)
             painter.save(net, out / "painter.pt", steps=step, minutes=round((time.time() - began) / 60), practised=practised)
     painter.save(net, out / "painter.pt", steps=step, minutes=how["minutes"], practised=practised)
@@ -361,6 +432,8 @@ def main():
         swap.settle(net)
         swap.start(net, last=True)
         swap.thread.join(900)
+    if check:
+        check.say(net)
     print("what each AI still saw at the end:", ", ".join(f"{k} {100 * v:.0f}" for k, v in sorted(left.items(), key=lambda t: -t[1])), flush=True)
     print("seconds a look:", ", ".join(f"{k} {np.mean(v):.1f}" for k, v in sorted(took.items(), key=lambda t: -np.mean(t[1]))), flush=True)
 

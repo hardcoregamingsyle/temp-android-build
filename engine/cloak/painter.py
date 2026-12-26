@@ -51,13 +51,18 @@ class Block(nn.Module):
         return x + self.say * self.down(F.relu(self.up(self.even(self.around(x)))))
 
 
+def repeated(tile, size):
+    """The tile side by side until it covers `size`."""
+    return tile.repeat(1, 1, *(-(-n // t) for n, t in zip(size, tile.shape[-2:])))[..., : size[0], : size[1]]
+
+
 class Painter(nn.Module):
     """photo (1 x 3 x h x w, 0..1; h and w multiples of UNIT) and its allowance -> the noise, within +-1 of it."""
 
-    def __init__(self, width=48, depths=(2, 3, 4, 5), tile=64):
+    def __init__(self, width=48, depths=(2, 3, 4, 5), tile=64, skin=0):
         super().__init__()
         sizes = [width, 2 * width, 4 * width, 6 * width]  # at a quarter, an eighth, a 16th and a 32nd of the photo
-        self.plan = dict(width=width, depths=tuple(depths), tile=tile)
+        self.plan = dict(width=width, depths=tuple(depths), tile=tile, **({"skin": skin} if skin else {}))
         self.enter = nn.Conv2d(4 * 16, width, 3, padding=1)
         self.down = nn.ModuleList(nn.Sequential(*(Block(c) for _ in range(n))) for c, n in zip(sizes, depths))
         self.shrink = nn.ModuleList(nn.Conv2d(a, b, 2, stride=2) for a, b in zip(sizes, sizes[1:]))
@@ -68,6 +73,8 @@ class Painter(nn.Module):
         self.leave = nn.Conv2d(width, 3 * 16, 3, padding=1)
         nn.init.normal_(self.leave.weight, std=0.01)
         nn.init.zeros_(self.leave.bias)
+        # and a pattern laid over the answer itself, repeated every `skin` pixels: the quickest thing to learn
+        self.skin = nn.Parameter(torch.zeros(1, 3 * 16, skin // 4, skin // 4)) if skin else None
 
     def forward(self, photo, room):
         x = F.pixel_unshuffle(torch.cat((photo * 2 - 1, room * (255 / 16)), 1), 4)
@@ -78,11 +85,10 @@ class Painter(nn.Module):
         for i in range(len(self.up) - 1, -1, -1):
             x = kept[i] + F.interpolate(self.grow[i](x), scale_factor=2.0, mode="nearest")
             if i == 0:
-                h, w = x.shape[-2:]
-                tile = self.wall.shape[-1]
-                x = x + self.wall.repeat(1, 1, -(-h // tile), -(-w // tile))[..., :h, :w]
+                x = x + repeated(self.wall, x.shape[-2:])
             x = self.up[i](x)
-        return F.pixel_shuffle(self.leave(self.even(x)), 4)
+        x = self.leave(self.even(x))
+        return F.pixel_shuffle(x if self.skin is None else x + repeated(self.skin, x.shape[-2:]), 4)
 
 
 def allowance(photo, strength=STRENGTH):
