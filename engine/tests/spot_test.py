@@ -30,8 +30,9 @@ EVERYWHERE = np.ones((GRID, GRID), np.float32)
 def view(lib, photo, side, kind, plain, seed, way, people=EVERYWHERE):
     h, w = photo.shape[1:]
     seen, back, about, asked = np.zeros((3, side, side), np.float32), np.zeros_like(photo), (C.c_int * len(FACTS))(), np.zeros(2 * CELLS**2 + 32 + 8, np.float32)
-    if lib.spot_try_view(photo, h, w, side, kind, plain, 0.3, seed, seen, way, back, about, people.copy(), asked) < 0:
-        raise SystemExit("no memory")
+    answer = lib.spot_try_view(photo, h, w, side, kind, plain, 0.3, seed, seen, way, back, about, people.copy(), asked)
+    if answer < 0:
+        raise SystemExit("a pixel was told something and not counted" if answer == -2 else "no memory")
     facts = dict(zip(FACTS, about))
     facts["asked"] = asked[: CELLS**2].reshape(CELLS, CELLS), asked[CELLS**2 : 2 * CELLS**2].reshape(CELLS, CELLS), asked[2 * CELLS**2 :][:32].reshape(16, 2), asked[-8:].reshape(2, 4)
     return seen, back, facts
@@ -75,7 +76,7 @@ def what_is_asked(lib):
 
 
 def ways_back(lib):
-    rng, worst, most, kinds = np.random.default_rng(1), 0.0, 0.0, {}
+    rng, worst, most, kinds, placed = np.random.default_rng(1), 0.0, 0.0, {}, 0
     for seed in range(60):
         h, w = [(1024, 768), (683, 1024), (1024, 461), (1024, 1024)][seed % 4]
         kind, side = seed % 3, (320, 512, 256, 512)[seed // 3 % 4]
@@ -90,12 +91,20 @@ def ways_back(lib):
         off = abs(one - other) / float(np.linalg.norm(seen - 0.5) * np.linalg.norm(way))
         kinds[("whole", "piece", "stretched")[kind] + (", sent" if facts["sent"] else "") + (", mirrored" if facts["mirrored"] else "")
               + (", turned" if facts["angle"] else "") + (", framed" if facts["pad_l"] + facts["pad_r"] + facts["pad_t"] + facts["pad_b"] else "")] = facts
+        if facts["moved"] and kind:  # a piece of a framed picture: the AI is told where it lies in THAT picture, in 32nds
+            high, wide = facts["h"] + facts["pad_t"] + facts["pad_b"], facts["w"] + facts["pad_l"] + facts["pad_r"]
+            if facts["piece_h"] < high or facts["piece_w"] < wide:  # (not the whole of it at half the size)
+                up, across = ((high, wide) if kind == 2 else (max(high, wide), max(high, wide)))
+                right = min(round(facts["at_y"] * up / 32), high - facts["piece_h"]), min(round(facts["at_x"] * across / 32), wide - facts["piece_w"])
+                if (facts["piece_top"], facts["piece_left"]) != right:
+                    raise SystemExit(f"the AI is told the wrong place of its piece: {facts}")
+                placed += 1
         if facts["sent"]:
             most = max(most, off)
         else:
             worst = max(worst, off)
     print(f"60 views, {len(kinds)} kinds ({sum('turned' in k for k in kinds)} turned, {sum('framed' in k for k in kinds)} framed): the way back is off by {worst:.1e} without a JPEG, {most:.1e} with one", flush=True)
-    if not any("turned" in k for k in kinds) or not any("framed" in k for k in kinds):
+    if not any("turned" in k for k in kinds) or not any("framed" in k for k in kinds) or not placed:
         raise SystemExit("no turned or framed view was tried")
     if worst > 1e-5 or most > 2e-2:
         raise SystemExit("the way back is wrong")

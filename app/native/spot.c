@@ -1355,6 +1355,7 @@ int spot_try_view(const float *photo, int h, int w, int side, int kind, float pl
         show(&t, &c, &v, &by, piece, side, seen);
         trace_back(&t, &c, &v, &by, way, side, piece);
         move_back(&v, piece, out, touched);
+        for (size_t i = 0; i < 3 * m; i++) if (out[i] != 0 && !touched[i % m]) v.sent = -2; /* (every pixel told something is counted) */
         free(piece); free(touched);
     } else {
         show(&t, &c, &v, &by, in, side, seen);
@@ -1370,6 +1371,6 @@ int spot_try_view(const float *photo, int h, int w, int side, int kind, float pl
     drop_ways(&by);
     free(in); free(out); free(c.mid); free(c.sent);
     send_home(&t);
-    return v.sent;
+    return v.sent; /* (-2: the way back went wrong) */
 }
 #endif
