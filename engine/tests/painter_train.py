@@ -24,8 +24,11 @@ pieces=1: the cut-out AIs read a piece of the photo instead of all of it (cloak/
 drown=: how much it counts that an AI's inner picture becomes unlike the one without noise and the same everywhere
 (cloak/real/base.py, drowned), next to its answers; asked=: the share of the looks in which it has to answer at all.
 (For the finders, and for the cut-out AIs when they read pieces.)
+kinds=: with more than one texture the noise is laid out in fake patches (cloak/patches.py), anew in every step. The goals
+are then: every place looks like its own texture and unlike the others; a tap or a box returns the fake patch there and not the
+person (an empty answer is no good, the app would take the whole photo); a finder takes the patches of the first texture for people.
 check=: every so many seconds the same questions about the same few photos, which are kept out of the practice:
-how well the cut-outs still match the person (1 = exactly). Only this tells whether something is learned.
+how well the cut-outs still match the person (100 = exactly), how many are still good, how many are empty or the whole photo.
 """
 from __future__ import annotations
 
@@ -47,7 +50,7 @@ sys.path.insert(0, str(HERE))
 
 import run_real as R  # noqa: E402
 from cloak import finder_pass as L, painter, transforms as T  # noqa: E402
-from cloak.real.base import drowned  # noqa: E402
+from cloak.real.base import drowned, patched, shares_of  # noqa: E402
 from cloak.real.hard import finder_team  # noqa: E402
 from cloak.real.inside import Inside  # noqa: E402
 from cloak.real.pieces import Pieces, can  # noqa: E402
@@ -61,7 +64,7 @@ CUTTERS = "mobilesam,efficientsam,sam2,efficientvit"
 FINDERS = "g_selfie,g_deeplab,lraspp,deeplab_mobile,ormbg,u2netp,u2net,isnet,eomt,tracer,inspyrenet,g_parts,g_touch,modnet,pphumanseg"
 DEFAULTS = dict(minutes=60.0, seed=0, worker=0, threads=4, looks=2, lr=1e-3, lr_end=0.1, wall_lr=10.0, soften=0.5, weakest=0.7, strongest=1.4, cleaned=0.25, cutters=CUTTERS, finders=FINDERS,
                 pointing=0.6, thrift=0.0, width=48, depths="2-3-4-5", start="", shelf="", swap=600.0, wait=180.0, until=0.0, photos=0, half="auto", say=20,
-                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0)
+                pieces=0, plain=0.15, whole_cleaned=1.0, skin=0, skin_lr=100.0, check=0.0, check_photos=4, only_skin=0, drown=0.0, asked=1.0, hold=1.0, kinds=1, fakes=0.5)
 MARGIN = 32  # pixels round a piece that are edited with it and then cut off
 
 
@@ -98,10 +101,11 @@ def edited(look, who, eye, rng, cleaned, plain):
     return look, who
 
 
-def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15, inner=None, drown=0.0, asked=1.0):
+def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plain=0.15, inner=None, drown=0.0, asked=1.0, plan=None, kinds=1, fakes=0.5):
     """One practice AI looks at the picture through one random edit:
     (what to bring down, the share of the person it still finds, or None when it was not asked).
-    inner: the finder's inner picture (cloak/real/inside.py); then that has to be drowned as well."""
+    inner: the finder's inner picture (cloak/real/inside.py); then that has to be drowned as well.
+    plan: the fake patches of this photo; `outline` and `everybody` then carry a second map, the number of every pixel's patch."""
     own, small = getattr(eye, "own_ways", False), isinstance(eye, Pieces)
     who, shrink, clean = outline if own else everybody, None, None  # (somebody points at one person; a finder takes everybody)
     if inner or small and eye.sam.feature_weight:  # the photo without noise goes the same way (but for the noise remover, which is slow)
@@ -113,7 +117,9 @@ def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plai
     if found is None:
         return now.new_zeros(()), 0.0
     look, who = found
+    who, patch = who[:, :1], who[:, 1:] if plan is not None else None
     on_face, who = (who > 1.5).float(), who.clamp(max=1)
+    about = {} if plan is None else dict(patch=patch, kind=plan.kind, kinds=kinds)
     if small:
         pass
     elif own:
@@ -127,16 +133,27 @@ def one_look(now, photo, outline, everybody, eye, rng, cleaned, fast=False, plai
             with torch.no_grad():
                 eye.score(clean[0]) if shrink is None else eye.score_at(shrink(clean[0]))
             before = inner.maps()
-        score = eye.score(look, who, on_face, clean and clean[0]) if small else eye.score(look) if shrink is None else eye.score_at(shrink(look))
+        score = eye.score(look, who, on_face, clean and clean[0], **about) if small else eye.score(look) if shrink is None else eye.score_at(shrink(look))
         if own:
             return eye.against(score)
     score = score.float()
     seen = F.interpolate(who, size=score.shape[-2:], mode="area")
+    if plan is not None:  # the patches of the first texture are what it should take for people, wherever they lie
+        fake = shares_of(patch, plan.kind, kinds, [score.shape[-2:]])[0][:1][None]
+        seen, others = seen * (1 - fake), (1 - seen) * (1 - fake)
     part, still = (F.relu(score + L.SURE) * seen).sum() / (seen.sum() + 1.0), float(((score > 0) * seen).sum() / (seen.sum() + 1.0))
+    if plan is not None:
+        part = part + fakes * (F.relu(L.SURE - score) * fake).sum() / (fake.sum() + 1.0) + 0.25 * (F.relu(score + L.SURE) * others).sum() / (others.sum() + 1.0)
     if not (inner and clean):
         return part, still
     maps = inner.maps()
-    goals = [(drown, drowned(maps, before, inner.average(maps)))]
+    if plan is None:
+        goals = [(drown, drowned(maps, before, inner.average(maps)))]
+    else:  # (its places cover the photo; EoMT has the photo in the corner of a square)
+        h, w = patch.shape[-2:]
+        whole = F.pad(patch, (0, max(h, w) - w, 0, max(h, w) - h)) if eye.name == "eomt" and shrink is None else patch
+        shares = shares_of(whole, plan.kind, kinds, [m.shape[-2:] for m in maps])
+        goals = [(drown, patched(maps, before, inner.average(maps, shares), shares))]
     if rng.random() < asked and part.requires_grad and float(part) > 0:
         goals.append((1.0, part))
     change = 0.0
@@ -220,19 +237,22 @@ class Check:
 
     @torch.no_grad()
     def ask(self, net):
-        found, sizes = {}, []
-        for photo, real, people, questions in self.shown:
+        found, sizes, self.kinds = {}, [], {}
+        for number, (photo, real, people, questions) in enumerate(self.shown):
             picture = photo
             if net is not None:
-                noise, _ = painter.drawn(net, photo, painter.allowance(photo) * self.strength)
+                noise, _ = painter.drawn(net, photo, painter.allowance(photo) * self.strength, painter.new_plan(net, photo, 1000 + number))
                 picture = ((photo + noise).clamp(0, 1) * 255).round() / 255
                 sizes.append(float(-10 * torch.log10((picture - photo).pow(2).mean() + 1e-12)))
             h, w = photo.shape[-2:]
             square = F.pad(picture, (0, len(real) - w, 0, len(real) - h))
             for n, sam in self.sams.items():
                 for points, box in questions:
-                    mask = predict_all(sam, square, points, box)[0]
-                    found.setdefault(n, []).append(float((mask & real).sum() / max(1, (mask | real).sum())))
+                    mask = predict_all(sam, square, points, box)[0][:h, :w]
+                    here = real[:h, :w]
+                    found.setdefault(n, []).append(float((mask & here).sum() / max(1, (mask | here).sum())))
+                    share = float(mask.mean())
+                    self.kinds.setdefault(n, []).append((found[n][-1] >= 0.6, share < 0.01 or share > 0.7 and here.mean() < 0.6))
                 sam._seen = None
             for finder in self.finders:
                 mask = F.interpolate(finder.score(picture).float(), size=(h, w), mode="bilinear", align_corners=False)[0, 0].numpy() > 0
@@ -243,7 +263,8 @@ class Check:
     def say(self, net):
         now = self.ask(net)
         print(f"check at {(time.time() - self.began) / 60:.0f} min, noise {self.size:.1f} dB, on {len(self.shown)} photos kept aside, 100 = cut out exactly: "
-              + ", ".join(f"{n} {100 * np.mean(v):.0f} (untouched {100 * np.mean(self.before[n]):.0f})" for n, v in now.items()), flush=True)
+              + ", ".join(f"{n} {100 * np.mean(v):.0f} (untouched {100 * np.mean(self.before[n]):.0f}" + ("; good %.0f, empty or whole %.0f" % tuple(100 * np.mean(self.kinds[n], 0)) if n in self.kinds else "") + ")"
+                          for n, v in now.items()), flush=True)
 
 
 def pull_back(noise, threshold):
@@ -271,7 +292,7 @@ def beginning(how):
         print(f"going on from {how['start']}: {notes}", flush=True)
         return net
     torch.manual_seed(1234)
-    return painter.Painter(how["width"], tuple(int(d) for d in how["depths"].split("-")), skin=how["skin"])
+    return painter.Painter(how["width"], tuple(int(d) for d in how["depths"].split("-")), skin=how["skin"], kinds=how["kinds"])
 
 
 class Swap:
@@ -377,7 +398,7 @@ def quicker(eyes, photos, rng):
             if ways[-1] is None:
                 break
         if isinstance(eye, Pieces):
-            eye.sam.asked = usual
+            eye.sam.asked, eye.sam.common = usual, None
         if len(ways) == 4 and ways[-1] is not None:
             alike = float(F.cosine_similarity(ways[2].flatten(), ways[3].flatten(), dim=0))
             use = alike > 0.8 and times[3] < 0.85 * times[2]
@@ -434,7 +455,12 @@ def main():
         photo = painter.working_copy(rgb)
         more = how["weakest"] * (how["strongest"] / how["weakest"]) ** rng.random()
         room = painter.allowance(photo) * more
-        noise, raw = painter.drawn(net, photo, room)
+        plan = painter.new_plan(net, photo, int(rng.integers(1 << 62)))
+        if plan is not None:  # the number of every pixel's patch goes along with the outlines through every edit
+            cells = torch.from_numpy(plan.which + 1).float()[None, None]
+            patch = F.interpolate(cells, scale_factor=painter.CELL, mode="nearest")[..., : photo.shape[-2], : photo.shape[-1]]
+            one, everybody = torch.cat((one, patch), 1), torch.cat((everybody, patch), 1)
+        noise, raw = painter.drawn(net, photo, room, plan)
         now = (photo + noise).detach().clamp(0, 1).requires_grad_(True)
         pull, votes = torch.zeros_like(now), 0
         for _ in range(how["looks"]):
@@ -444,7 +470,7 @@ def main():
             eye = group[int(rng.choice(len(group), p=odds / odds.sum()))]
             looked = time.time()
             pointed = eye in eyes[: len(cutters)]
-            part, still = one_look(now, photo, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"], inner.get(eye.name), how["drown"], how["asked"])
+            part, still = one_look(now, photo, one, everybody, eye, rng, how["cleaned"] * (1.0 if isinstance(eye, Pieces) else how["whole_cleaned"]), eye.name in fast, how["plain"], inner.get(eye.name), how["drown"], how["asked"], plan, net.kinds, how["fakes"])
             parts.setdefault(pointed, []).append(float(part))
             if still is not None:
                 left[eye.name] += 0.1 * (still - left[eye.name])

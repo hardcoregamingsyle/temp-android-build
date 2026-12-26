@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import torch
 
+from .base import average_places
 from .lite import Lite
 from .onnx_net import Onnx
 
@@ -88,15 +89,20 @@ class Inside:
         for n in self.names:
             t = self.kept[n] if not self.program else self.net.watched[n]
             t = t.float()
-            if t.ndim == 3:  # one row of places after the other
-                t = t.transpose(1, 2)[..., None]
+            if t.ndim == 3:  # (EoMT: its questions first, then the places, tiles of 16 pixels, one row after the other)
+                side = self.finder.side // 16
+                t = t[:, -side * side :].transpose(1, 2).unflatten(2, (side, side))
             elif isinstance(self.net, Lite):
                 t = t.permute(0, 3, 1, 2)
             found.append(t)
         return found
 
-    def average(self, maps):
-        """The average place in its maps so far, one for every photo; these count as well from now on."""
+    def average(self, maps, shares=None):
+        """The average place in its maps so far, one for every photo; these count as well from now on.
+        shares: how much of every place lies under each texture (base.py, shares_of): then the average under each."""
+        if shares is not None:
+            self.common = average_places(maps, shares, self.common)
+            return self.common
         here = [m.detach().mean((2, 3), keepdim=True) for m in maps]
         self.common = here if self.common is None else [0.9 * c + 0.1 * h for c, h in zip(self.common, here)]
         return self.common

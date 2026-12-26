@@ -20,6 +20,8 @@ from the same makers or grown out of the same AI as one that was; "never met": n
 """
 from __future__ import annotations
 
+import zlib
+
 import io
 import json
 import sys
@@ -54,12 +56,12 @@ def known(name, practised):
     return ("met" if name in practised else "related") if name in R.MODELS or name in R.EXTRA else standing(name, practised)
 
 
-def on_the_phone(net, rgb, more, longest):
+def on_the_phone(net, rgb, more, longest, seed):
     """(the photo, its protected copy, the noise in dB): drawn at a camera's size and saved as the app saves, then looked at in this size again"""
     h, w = rgb.shape[:2]
     scale = longest / max(h, w)
     big = np.asarray(Image.fromarray(rgb).resize((round(w * scale), round(h * scale)), Image.LANCZOS)) if scale > 1 else rgb
-    done, both = painter.paint(net, big, more), []
+    done, both = painter.paint(net, big, more, seed), []
     for picture in (big, done):
         data = io.BytesIO()
         Image.fromarray(picture).save(data, "JPEG", quality=95, subsampling=2)
@@ -69,6 +71,17 @@ def on_the_phone(net, rgb, more, longest):
 
 def match(mask, real):
     return float((mask & real).sum() / max(1, (mask | real).sum()))
+
+
+def answer(mask, real, valid):
+    """(match, what an app would do with it): "you" is a good sticker; "nothing" and "whole photo" both end with the whole
+    photo as the sticker, because that is what an app falls back to; "scrap" is anything else."""
+    fits, share = match(mask, real), mask.sum() / max(1, valid.sum())
+    if fits >= GOOD:
+        return fits, "you"
+    if share < 0.01:
+        return fits, "nothing"
+    return fits, "whole photo" if share > 0.7 and real.sum() < 0.6 * valid.sum() else "scrap"
 
 
 def main():
@@ -99,7 +112,7 @@ def main():
         who = np.asarray(Image.open(folder / f"{name}.png").convert("L")) & P.PEOPLE
         untouched, pictures = None, []
         for n, (net, _) in nets.items():
-            untouched, done, size = on_the_phone(net, rgb, float(how["more"]), int(how["camera"]))  # (the untouched one is the same every time)
+            untouched, done, size = on_the_phone(net, rgb, float(how["more"]), int(how["camera"]), zlib.crc32(name.encode()))  # (the untouched one is the same every time)
             pictures.append(done)
             sizes[n].append(size)
         for travel in travels:
@@ -109,9 +122,9 @@ def main():
                 continue
             asks = [(mode, points, box) for mode, questions in R.pointing(real).items() for points, box in questions]
             for kind, sam in sams.items():
-                before, *after = [[match(predict_all(sam, x, points, box)[0] & valid, real) for _, points, box in asks] for x, *_ in sent]
+                before, *after = [[answer(predict_all(sam, x, points, box)[0] & valid, real, valid) for _, points, box in asks] for x, *_ in sent]
                 for n, answers in zip(nets, after):
-                    rows[n] += [[name, travel, kind, mode, *pair] for (mode, _, _), *pair in zip(asks, before, answers)]
+                    rows[n] += [[name, travel, kind, mode, old, *new] for (mode, _, _), (old, _), new in zip(asks, before, answers)]
             for kind in finders:
                 eye, found = eyes.get(kind) or judge(kind, sent[0][0], everybody, threads), []
                 for x, *_ in sent:
@@ -138,6 +151,12 @@ def left(rows):
     return f"{100 * still / len(asked):.0f} in 100 ({still}/{len(asked)})" if asked else "-"
 
 
+def ends(rows):
+    """What the answers to the questions that worked untouched have become, in 100."""
+    asked = [r[6] for r in rows if r[4] >= GOOD and len(r) > 6]
+    return ", ".join(f"{what} {100 * asked.count(what) / len(asked):.0f}" for what in ("you", "nothing", "whole photo", "scrap")) if asked else "-"
+
+
 def table(exam):
     rows, stands = exam["rows"], {n: known(n, set(exam["met"])) for n in {r[2] for r in exam["rows"]}}
     print(f"{len(exam['photos'])} unseen photos, noise {np.mean(exam['db']):.1f} dB. Good stickers left:")
@@ -146,6 +165,8 @@ def table(exam):
         if not those:
             continue
         print(f"  {title}: " + ", ".join(f"{s} {left([r for r in those if stands[r[2]] == s])}" for s in STANDINGS))
+        if pointed:
+            print(f"      what the app gets: {ends(those)}")
         for kind in dict.fromkeys(r[2] for r in those):
             print(f"      {kind}{'' if stands[kind] == 'met' else f' ({stands[kind]})'}: {left([r for r in those if r[2] == kind])}")
         for travel in dict.fromkeys(r[1] for r in those):

@@ -148,6 +148,42 @@ def drowned(feats, clean, common):
     return (far + same) / len(feats)
 
 
+def shares_of(patch, kind, kinds, sizes):
+    """How much of every place of an inner picture lies under each texture (kinds x h x w for each of the sizes).
+    patch: 1 x 1 x h x w, the number of the fake patch plus 1, 0 where there is no photo; kind: every patch's texture."""
+    texture = torch.from_numpy(np.concatenate(([0], np.asarray(kind) + 1)))[patch[0, 0].long()]
+    each = F.one_hot(texture, kinds + 1)[..., 1:].permute(2, 0, 1)[None].float()
+    return [F.interpolate(each, size=size, mode="area")[0] for size in sizes]
+
+
+def average_places(feats, shares, before):
+    """The average place under each texture, in every inner picture so far (kinds x channels); the newest look counts a tenth."""
+    found = []
+    for n, (f, s) in enumerate(zip(feats, shares)):
+        pure = s * (s > 0.6)
+        here = torch.einsum("chw,khw->kc", f[0].detach().float(), pure) / (pure.sum((1, 2))[:, None] + 1e-6)
+        if before is None:
+            found.append(torch.where(pure.sum((1, 2))[:, None] > 0.5, here, f[0].detach().float().mean((1, 2))[None]))
+        else:
+            found.append(torch.where(pure.sum((1, 2))[:, None] > 0.5, 0.9 * before[n] + 0.1 * here, before[n]))
+    return found
+
+
+def patched(feats, clean, common, shares):
+    """How far an inner picture is from showing nothing but the fake patches (patches.py): every place unlike the photo
+    without noise, like the average place under its own texture, and to be told from the places under the others."""
+    left = 0.0
+    for f, c, m, s in zip(feats, clean, common, shares):
+        f, covered, mid = f[0].float(), s.sum(0), m.mean(0, keepdim=True)
+        far = 1.0 + F.cosine_similarity(f, c[0].float(), dim=0)
+        like = 1.0 - F.cosine_similarity(f, torch.einsum("kc,khw->chw", m, s), dim=0)
+        tell = torch.einsum("chw,kc->khw", F.normalize(f - mid[0][:, None, None], dim=0), F.normalize(m - mid, dim=1))
+        pure = s * (s > 0.6)
+        wrong = -(F.log_softmax(tell / 0.2, 0) * pure).sum() / pure.sum().clamp(min=1.0)
+        left = left + ((far + like) * covered).sum() / covered.sum().clamp(min=1.0) + wrong
+    return left / len(feats)
+
+
 class RealSam(Segmenter):
     """A Segment-Anything style model: it needs a click or a box.
 
@@ -438,14 +474,26 @@ class RealSam(Segmenter):
             return super().loss(x, scene, encoded, rng, push, branch)
         enc = self._encoded(x)
         feats = self.feature_maps(enc)
+        patch, inner = getattr(scene, "patch", None), None  # the fake patches in this look
         if self.apart is not None:
-            here = [f.detach().float().mean((2, 3), keepdim=True) for f in feats]
-            self.common = here if self.common is None else [0.9 * c + 0.1 * h for c, h in zip(self.common, here)]
+            if patch is None:
+                here = [f.detach().float().mean((2, 3), keepdim=True) for f in feats]
+                self.common = here if self.common is None else [0.9 * c + 0.1 * h for c, h in zip(self.common, here)]
+                inner = drowned(feats, self.apart, self.common)
+            else:
+                (h, w), sizes = photo_extent(x), [f.shape[-2:] for f in feats]
+                shares = shares_of(patch[..., :h, :w] if self.stretched else patch, scene.kind, scene.kinds, sizes)
+                self.common = average_places(feats, shares, self.common)
+                inner = patched(feats, self.apart, self.common, shares)
             if rng.random() >= self.asked:
-                return self._only_drowned(feats, x)
+                return self._only_inner(inner, x)
         each = []
         for points, box in self._questions(scene, rng):
             answers = self.decode_every(enc, points, box)
+            if patch is not None:
+                scrap = self._scrap(points, box, scene, rng)
+                each.append(sum(self.scrap_terms(m, scrap, scene) for m in answers) / len(answers))
+                continue
             each.append(sum(self.hide_terms(m, scene.fake, scene, want_other=False) for m in answers) / len(answers))
         each = torch.stack(each)
         pointed = 0.5 * each.mean() + 0.5 * each.max()
@@ -461,6 +509,10 @@ class RealSam(Segmenter):
             asked = []
             for points, box in self._face_questions(scene, rng):
                 answers = self.decode_every(enc, points, box)
+                if patch is not None:
+                    scrap = self._scrap(points, box, scene, rng)
+                    asked.append(sum(self.scrap_terms(m, scrap, scene, who=face) for m in answers) / len(answers))
+                    continue
                 asked.append(sum(self.hide_terms(m, scene.fake, scene, want_other=False, who=face, spoil=self.face_goal == "spoil") for m in answers) / len(answers))
             asked = torch.stack(asked)
             facing = 0.5 * asked.mean() + 0.5 * asked.max()
@@ -470,8 +522,8 @@ class RealSam(Segmenter):
         picture = x.new_zeros(())
         if encoded is not None and encoded[0]:
             picture = self.you_terms(feats, encoded[0], scene, photo_extent(x)) if self.picture_on_you else self.feature_terms(feats, encoded, push)
-        elif self.apart is not None:
-            picture = drowned(feats, self.apart, self.common)
+        elif inner is not None:
+            picture = inner
         value = (pointed + facing + found + self.feature_weight * picture).detach()
         # "pointed" is every pointed question, the face-aimed ones included (the
         # engine's yardsticks go by it); "face" says how much of it they are.
@@ -506,9 +558,35 @@ class RealSam(Segmenter):
         carrier = (on_photo.detach() * x).sum()
         return carrier - carrier.detach() + value
 
-    def _only_drowned(self, feats, x):
-        """As loss(), for a look without questions."""
-        left = drowned(feats, self.apart, self.common)
+    def _scrap(self, points, box, scene, rng):
+        """The fake patch that would be the best answer to a question: the one under a click, or one within the box
+        (1 x 1 x h x w). An empty answer is no good: the app would take the whole photo."""
+        patch = scene.patch
+        n = patch.shape[-1]
+        if points:
+            u, v = points[int(rng.integers(len(points)))]
+            number = int(patch[0, 0, min(n - 1, max(0, int(v * n / self.input_size))), min(n - 1, max(0, int(u * n / self.input_size)))])
+        else:
+            left, top, right, bottom = (min(n, max(0, int(v * n / self.input_size))) for v in box)
+            inside = torch.bincount(patch[0, 0, top : bottom + 1, left : right + 1].long().flatten()).double()
+            inside[0] = 0  # (no photo there)
+            number = int(rng.choice(len(inside), p=(inside / inside.sum()).numpy())) if float(inside.sum()) else 0
+        return ((patch == number) & (patch > 0)).float()
+
+    def scrap_terms(self, logits, scrap, scene, who=None):
+        """Score one answer: it should be the fake patch `scrap`. The rest of you (or of `who`) must be out of it, the patch
+        in it, and never most of the photo."""
+        size = logits.shape[-2:]
+        real, valid, mine = (_fit(m, size) for m in (scene.real if who is None else who, scene.valid, scrap))
+        rest, share = real * (1.0 - mine), float(mine.sum() / (valid.sum() + 1.0))
+        hide = (F.relu(logits + self.sure_no) * rest).sum() / (rest.sum() + 1.0)
+        show = (F.relu(2.0 - logits) * mine).sum() / (mine.sum() + 1.0)
+        prob = torch.sigmoid(logits) * valid
+        whole = F.relu(prob.sum() / (valid.sum() + 1.0) - max(0.3, share + 0.1))
+        return 4.0 * hide + 2.0 * show + 4.0 * whole
+
+    def _only_inner(self, left, x):
+        """As loss(), for a look without questions: only the goal for the inner picture (drowned or patched)."""
         (way,) = torch.autograd.grad(left, x)
         self._seen = None
         carrier = (way / (way.abs().mean() + 1e-20) * x).sum()

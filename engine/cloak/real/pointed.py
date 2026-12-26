@@ -23,6 +23,7 @@ class Pointed:
     own_ways = True  # it shrinks a look and counts what is left of you by itself
     outline = None  # where you are in the look (1 x 1 x h x w), set anew for every look
     face = None  # and where your face is, when it has questions of its own
+    patch, kind, kinds = None, None, 1  # the fake patches in the look (cloak/patches.py): every pixel's patch plus 1, every patch's texture, how many textures
 
     def __init__(self, sam, margin=6.0, seed=0, face=False):
         sam.finder, sam.feature_weight, sam.objective = None, 0.0, "hide"  # only "someone points at you" is practised
@@ -51,7 +52,8 @@ class Pointed:
         self._face = F.pad(self.face, spare) if self.sam.face_questions and self.face is not None else None
         if float(self._you.sum()) < 16:
             return look.new_zeros(())  # you are not in this look: nobody can point at you
-        scene = SimpleNamespace(real=self._you, valid=F.pad(torch.ones_like(self.outline), spare), fake=None, face=self._face)
+        scene = SimpleNamespace(real=self._you, valid=F.pad(torch.ones_like(self.outline), spare), fake=None, face=self._face,
+                                patch=None if self.patch is None else F.pad(self.patch, spare), kind=self.kind, kinds=self.kinds)
         return self.sam.loss(F.pad(look, spare), scene, None, self.rng)
 
     def against(self, score):

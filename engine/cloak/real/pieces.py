@@ -137,9 +137,11 @@ class Pieces:
         self.sam.at = found[0]
         return found[1]
 
-    def score(self, piece, outline, face, clean=None):
-        """clean: the same piece of the photo without noise; then the AI's inner pictures of the two count as well."""
+    def score(self, piece, outline, face, clean=None, patch=None, kind=None, kinds=1):
+        """clean: the same piece of the photo without noise; then the AI's inner pictures of the two count as well.
+        patch, kind, kinds: the fake patches in the piece; then these are what the AI should see and answer with."""
         self.eye.outline, self.eye.face, self.sam.apart = outline, face, None
+        self.eye.patch, self.eye.kind, self.eye.kinds = patch, kind, kinds
         if clean is not None:
             h, w = clean.shape[-2:]
             self.sam._seen = None

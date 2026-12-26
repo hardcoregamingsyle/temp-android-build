@@ -6,10 +6,13 @@ thousands of public photos (tests/painter_train.py), and this network keeps what
 A photo then costs one pass through it: no AI is asked, none has to be on the device.
 
 The noise is held by the same rule as before: every pixel has an allowance, small where the
-photo is smooth and larger where its own detail hides a change (allowance()). Everything here is
+photo is smooth and larger where its own detail hides a change (allowance()). A painter with several
+textures lays them out in fake patches, anew for every photo (patches.py). Everything here is
 made of plain operations, so the whole of it can be exported and run on a phone.
 """
 from __future__ import annotations
+
+import secrets
 
 import numpy as np
 import torch
@@ -17,6 +20,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from PIL import Image
 
+from .patches import CELL, lay
 from .perturbation import budget_map
 from .transforms import luma
 
@@ -56,27 +60,38 @@ def repeated(tile, size):
     return tile.repeat(1, 1, *(-(-n // t) for n, t in zip(size, tile.shape[-2:])))[..., : size[0], : size[1]]
 
 
+def laid(tiles, plan, size):
+    """The textures (kinds x channels x t x t) where the layout has them; without a layout the first one, side by side."""
+    if plan is None:
+        return repeated(tiles[:1], size)
+    t, which = tiles.shape[-1], plan.which
+    y, x = np.arange(size[0])[:, None], np.arange(size[1])[None]
+    at = (plan.kind[which] * t + (y + plan.down[which]) % t) * t + (x + plan.over[which]) % t
+    return tiles.transpose(0, 1).reshape(tiles.shape[1], -1)[:, torch.from_numpy(at.ravel())].reshape(1, -1, *size)
+
+
 class Painter(nn.Module):
     """photo (1 x 3 x h x w, 0..1; h and w multiples of UNIT) and its allowance -> the noise, within +-1 of it."""
 
-    def __init__(self, width=48, depths=(2, 3, 4, 5), tile=64, skin=0):
+    def __init__(self, width=48, depths=(2, 3, 4, 5), tile=64, skin=0, kinds=1):
         super().__init__()
+        self.kinds = kinds  # so many textures; each has its own `wall` and `skin`
         sizes = [width, 2 * width, 4 * width, 6 * width]  # at a quarter, an eighth, a 16th and a 32nd of the photo
-        self.plan = dict(width=width, depths=tuple(depths), tile=tile, **({"skin": skin} if skin else {}))
+        self.plan = dict(width=width, depths=tuple(depths), tile=tile, **({"skin": skin} if skin else {}), **({"kinds": kinds} if kinds > 1 else {}))
         self.enter = nn.Conv2d(4 * 16, width, 3, padding=1)
         self.down = nn.ModuleList(nn.Sequential(*(Block(c) for _ in range(n))) for c, n in zip(sizes, depths))
         self.shrink = nn.ModuleList(nn.Conv2d(a, b, 2, stride=2) for a, b in zip(sizes, sizes[1:]))
         self.grow = nn.ModuleList(nn.Conv2d(b, a, 1) for a, b in zip(sizes, sizes[1:]))
         self.up = nn.ModuleList(nn.Sequential(*(Block(c) for _ in range(n))) for c, n in zip(sizes, depths[:-1]))
-        self.wall = nn.Parameter(torch.randn(1, width, tile, tile) * 0.02)  # a pattern of its own, repeated over the whole photo: what helps on every photo
+        self.wall = nn.Parameter(torch.randn(kinds, width, tile, tile) * 0.02)  # a pattern of its own, repeated over the whole photo: what helps on every photo
         self.even = Even(width)
         self.leave = nn.Conv2d(width, 3 * 16, 3, padding=1)
         nn.init.normal_(self.leave.weight, std=0.01)
         nn.init.zeros_(self.leave.bias)
         # and a pattern laid over the answer itself, repeated every `skin` pixels: the quickest thing to learn
-        self.skin = nn.Parameter(torch.randn(1, 3 * 16, skin // 4, skin // 4) * 0.1) if skin else None
+        self.skin = nn.Parameter(torch.randn(kinds, 3 * 16, skin // 4, skin // 4) * 0.1) if skin else None
 
-    def forward(self, photo, room):
+    def forward(self, photo, room, plan=None):
         x = F.pixel_unshuffle(torch.cat((photo * 2 - 1, room * (255 / 16)), 1), 4)
         x, kept = self.enter(x), []
         for i, blocks in enumerate(self.down):
@@ -85,10 +100,10 @@ class Painter(nn.Module):
         for i in range(len(self.up) - 1, -1, -1):
             x = kept[i] + F.interpolate(self.grow[i](x), scale_factor=2.0, mode="nearest")
             if i == 0:
-                x = x + repeated(self.wall, x.shape[-2:])
+                x = x + laid(self.wall, plan, x.shape[-2:])
             x = self.up[i](x)
         x = self.leave(self.even(x))
-        return F.pixel_shuffle(x if self.skin is None else x + repeated(self.skin, x.shape[-2:]), 4)
+        return F.pixel_shuffle(x if self.skin is None else x + laid(self.skin, plan, x.shape[-2:]), 4)
 
 
 class Held(torch.autograd.Function):
@@ -115,11 +130,16 @@ def allowance(photo, strength=STRENGTH):
     return budget_map(photo, torch.ones_like(photo[:, :1]), strength)
 
 
-def drawn(net, photo, room):
+def new_plan(net, photo, seed):
+    """Another layout of fake patches for this photo (patches.py); None for a painter with one texture."""
+    return lay(*(-(-n // UNIT) * UNIT // CELL for n in photo.shape[-2:]), net.kinds, seed) if net.kinds > 1 else None
+
+
+def drawn(net, photo, room, plan=None):
     """The noise for a photo of any size up to CANVAS: (noise in 0..1 units, the network's raw answer)."""
     h, w = photo.shape[-2:]
     spare = (0, -w % UNIT, 0, -h % UNIT)
-    raw = net(F.pad(photo, spare, mode="replicate"), F.pad(room, spare, mode="replicate"))[..., :h, :w]
+    raw = net(F.pad(photo, spare, mode="replicate"), F.pad(room, spare, mode="replicate"), plan)[..., :h, :w]
     noise = Held.apply(raw)
     noise = (1.0 - CHROMA) * luma(noise) + CHROMA * noise
     return noise * room, raw
@@ -134,12 +154,13 @@ def working_copy(rgb, canvas=CANVAS):
     return torch.from_numpy(np.array(small, np.float32) / 255.0).permute(2, 0, 1)[None]
 
 
-def paint(net, rgb, more=1.0):
-    """The protected photo (uint8, same size). `more`: times the allowance (below 1 gentler, above 1 stronger)."""
+def paint(net, rgb, more=1.0, seed=None):
+    """The protected photo (uint8, same size). `more`: times the allowance (below 1 gentler, above 1 stronger).
+    seed: of the layout of the fake patches; not given: a secret one, as on the phone."""
     with torch.no_grad():
         photo = working_copy(rgb)
         room = allowance(photo) * more
-        noise, _ = drawn(net, photo, room)
+        noise, _ = drawn(net, photo, room, new_plan(net, photo, secrets.randbits(64) if seed is None else seed))
         full = rgb.shape[:2]
         if tuple(noise.shape[-2:]) != tuple(full):
             # the NOISE is stretched, never the photo; stretching overshoots at sharp turns, so the allowance is laid on again

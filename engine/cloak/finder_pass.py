@@ -107,7 +107,7 @@ def _another_shrink(rng, own=320):
 def _crop(look, mask, rng):
     """A random crop (three in ten: a tight one round the person) that keeps at least a third of the person."""
     h, w = look.shape[-2:]
-    you = mask.clamp(max=1)  # (the face, marked 2, counts like the rest)
+    you = mask[:, :1].clamp(max=1)  # (the face, marked 2, counts like the rest; further maps are only taken along)
     whole = float(you.sum())
     ys, xs = torch.nonzero(mask[0, 0] > 0, as_tuple=True)
     for _ in range(4):
@@ -127,7 +127,7 @@ def _crop(look, mask, rng):
 
 def _moved(look, mask, rng):
     """The picture framed another way, and the person's outline moved with it."""
-    if rng.random() < 0.8 and float(mask.sum()) > 0:
+    if rng.random() < 0.8 and float(mask[:, :1].sum()) > 0:
         look, mask = _crop(look, mask, rng)
     if rng.random() < 0.25:
         look, mask = look.flip(-1), mask.flip(-1)
