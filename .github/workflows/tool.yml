@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       plan:
-        description: 'JSON list: [{"name":"tool_p1","photo":1,"level":"strong","extra":"","files":"laptop"}] (files: laptop = only the model files the laptop has, all = every one)'
+        description: 'JSON list: [{"name":"tool_p1","photo":1,"level":"strong","extra":"","files":"laptop"}] (files: laptop = only the model files the laptop has, small = those and its small download, all = every one)'
         required: true
       untouched_run:
         description: 'number of an earlier noise run that already judged the untouched photos'
@@ -41,8 +41,17 @@ jobs:
           python -m venv --system-site-packages .venv
       - name: Before
         run: .venv/bin/python -c "import sys; sys.path.insert(0, 'engine'); import protect_photo as p; print([len(l[0]) for l in p.layers_now()], p.levels_now())"
-      - name: Fetch
-        run: .venv/bin/python tools/fetch_for_app.py --get natural finders
+      - name: Fetch the small files
+        run: .venv/bin/python tools/fetch_for_app.py --get small
+      - name: After those
+        run: .venv/bin/python -c "import sys; sys.path.insert(0, 'engine'); import protect_photo as p; n = [len(l[0]) for l in p.layers_now()]; print(n, p.levels_now()); assert n == [9, 1, 1] and len(p.levels_now()) == 3"
+      - name: A short run with them, the face kept natural
+        run: .venv/bin/python -u engine/tests/tool_run.py 2 balanced results/real/fresh_small --threads 4 --steps 3 --finder-steps 14
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONWARNINGS: ignore
+      - name: Fetch the rest
+        run: .venv/bin/python tools/fetch_for_app.py --get finders
       - name: After
         run: |
           .venv/bin/python tools/fetch_for_app.py

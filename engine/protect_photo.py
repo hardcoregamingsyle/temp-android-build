@@ -1,14 +1,14 @@
 """Protect one photo. The laptop server runs this once for every photo a phone sends.
 
     python protect_photo.py --in <photo> --out <path WITHOUT extension> --level clean|balanced|strong --progress <file>
-                            [--zones <parts map>] [--steps 450] [--threads N] [--format jpg|png]
+                            [--zones <parts map>] [--steps 225] [--threads N] [--format jpg|png]
     python protect_photo.py --levels        prints the levels this laptop can do right now, as a JSON list
 
 Levels (what the noise may touch):
     clean     face and all bare skin stay exactly as they are; the noise sits on
               clothes, hair and background
-    balanced  the face stays as it is (at most one step of 255, which nobody sees);
-              the rest may carry noise
+    balanced  a natural face: only the faint last layer may touch it, by at most 3 steps of
+              255 (faint lines, if you look closely); the rest may carry noise
     strong    everything may carry noise (marks can show on skin)
 
 clean and balanced need to know where face, skin, clothes and hair are: a parts
@@ -20,10 +20,11 @@ message). It ends with code 0 and <out>.jpg or <out>.png, or with another code
 and one plain line on stderr saying why.
 
 The work has two parts. First the cut-out AIs (the ones that cut round whatever
-is tapped or boxed): three of them are practised on in turn. Then a second, very
-faint layer against the "main subject" finder behind an automatic sticker button
-(cloak/finder_pass.py), which the first part leaves untouched. How good that layer
-is depends on how many such finders' files are on the laptop (LAYERS below).
+is tapped or boxed): three of them are practised on in turn. Then a second, faint
+layer (cloak/finder_pass.py) against those and one more, and against the "main
+subject" finders behind automatic sticker buttons, which the first part leaves
+untouched. How good that layer is against the finders depends on how many of their
+files are on the laptop (LAYERS below).
 
 The recipe is the bench's (tests/screen.py, tests/finder_layer.py):
 tests/recipe_check.py compares the settings one by one, so that what was measured
@@ -42,7 +43,7 @@ from typing import NamedTuple
 ENGINE = Path(__file__).resolve().parent
 LEVELS = ("clean", "balanced", "strong")
 TEAM = ("mobilesam", "efficientsam", "sam2")  # three differently built cut-out AIs, practised in turn
-STEPS = 450  # practice steps of the measured run (150 for each of the three)
+STEPS = 225  # practice steps of the measured run (75 for each of the three)
 # How each of them is practised on, the way tests/screen.py set them up for the measured runs
 # (recipe_check.py compares these too): pointing at the person only, the other aims and tricks
 # off. The questions are the hard ones: three sets of five clicks, an app's own among them, two boxes and
@@ -58,6 +59,7 @@ class Layer(NamedTuple):
     time: float  # how long it takes, as a share of the first part's time (both at their full steps on the same machine)
     pointed: tuple = ()  # cut-out AIs that take part as well (cloak/real/pointed.py), so the layer cannot undo the first part's work
     memory: float = 0.0  # GB that must be free for it (0: no more than the first part needed)
+    with_face: tuple = ()  # (steps, time) when the cut-out AIs are asked for the face alone as well (level "balanced"): more questions, more looks
 
 
 # The finder layer (cloak/finder_pass.py), as tests/finder_layer.py measured it: no pixel moved by more than
@@ -65,17 +67,21 @@ class Layer(NamedTuple):
 # A finder is only fooled when it, or a near copy, was practised on, so the best layer meets many kinds.
 # The best first. The first one this laptop has all the files and the free memory for is used; should it break
 # down, the next.
-LOUDER = dict(limit=3.0, plain=1.0, reframe=True, busiest=10.0, looks=2)  # a little stronger; only with the cut-out AIs beside the finders, or it stirs up the first part's work
+# LOUDER: a little stronger than the finders alone need; only with the cut-out AIs beside them, or it stirs up the
+# first part's work. One look in five goes through a real noise remover first (cleaned), which otherwise undid most of it.
+LOUDER = dict(limit=3.0, plain=1.0, reframe=True, busiest=10.0, looks=2, cleaned=0.2)
 FOUR = (*TEAM, "efficientvit")  # the cut-out AIs that take part in it: those practised on before, and one more kind
+NINE = ("u2netp", "g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "g_parts", "g_touch", "modnet", "pphumanseg")  # the small files, 115 MB
 FIFTEEN = ("g_selfie", "g_deeplab", "lraspp", "deeplab_mobile", "ormbg", "u2netp", "u2net", "isnet", "eomt", "tracer", "inspyrenet",
            "g_parts", "g_touch", "modnet", "pphumanseg")
 LAYERS = (
-    Layer(FIFTEEN, dict(steps=428, even=True, **LOUDER), 0.68, pointed=FOUR, memory=5.0),
-    Layer(("u2netp",), dict(steps=150, even=True, **LOUDER), 0.43, pointed=FOUR),  # needs no file beyond the usual ones
-    Layer(("u2netp",), dict(steps=150, limit=2.0, plain=1.0), 0.05),
+    Layer(FIFTEEN, dict(steps=428, even=True, **LOUDER), 1.55, pointed=FOUR, memory=5.0, with_face=(560, 2.3)),
+    Layer(NINE, dict(steps=293, even=True, **LOUDER), 0.95, pointed=FOUR, with_face=(400, 1.5)),
+    Layer(("u2netp",), dict(steps=150, even=True, **LOUDER), 1.0, pointed=FOUR, with_face=(300, 2.3)),  # needs no file beyond the usual ones
+    Layer(("u2netp",), dict(steps=150, limit=2.0, plain=1.0), 0.1),
 )
 SMALL_LAYER = LAYERS[-1].how
-FACE_MOST = 1.0  # balanced: the finder layer may still change the face, by one step of 255, which nobody sees
+FACE_MOST = 3.0  # balanced: the most steps of 255 the finder layer may change your face by (1 without the cut-out AIs' questions about it, and for other people's faces)
 LONGEST = 4096  # no side of the photo longer than this
 # A photo whose longest side is shorter than this is enlarged to it first. Protected at its own
 # small size, much of the noise is lost: on a 512-pixel photo the sticker button's finder still
@@ -85,6 +91,14 @@ ENLARGE_TO = 1024
 
 class Refused(Exception):
     """Something the owner can understand and act on."""
+
+
+def for_level(layer, level):
+    """The layer as this level runs it: "balanced" also asks for the face alone, and takes more looks for that."""
+    if level != "balanced" or not layer.with_face:
+        return layer
+    steps, share = layer.with_face
+    return layer._replace(how={**layer.how, "steps": steps}, time=share)
 
 
 def recipe(level: str, zones: str = "", steps: int = STEPS):
@@ -218,32 +232,61 @@ def load(path):
     return np.array(img)
 
 
+def with_rim(part):
+    """`part` (bool, H x W) with a few pixels to spare all round."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    spare = max(3, int(0.006 * max(part.shape))) | 1
+    return np.asarray(Image.fromarray(part.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(spare))) > 0
+
+
 def untouched_parts(level, zones, shape):
     """Where the finder layer must leave the photo exactly as it is: 0 there, 1 elsewhere.
 
     The same parts the level shields from the first part's noise: the face (clean
     and balanced) and bare skin (clean), with a few pixels to spare all round.
-    (balanced: see face_ceiling, one step is allowed there.)
+    (balanced: see face_ceiling, a few steps are allowed there.)
     None when the level shields nothing.
     """
     import numpy as np
-    from PIL import Image, ImageFilter
+    from PIL import Image
 
     if level == "strong" or not zones:
         return None
     parts = np.asarray(Image.open(zones).convert("L").resize((shape[1], shape[0]), Image.NEAREST))
     kept = (parts == 1) | (parts == 2) if level == "clean" else parts == 1
-    spare = max(3, int(0.006 * max(shape[:2]))) | 1
-    grown = Image.fromarray(kept.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(spare))
-    return 1.0 - np.asarray(grown, np.float32) / 255.0
+    return 1.0 - with_rim(kept).astype(np.float32)
 
 
-def face_ceiling(level, zones, shape):
-    """The most steps of 255 the finder layer may change each pixel by, for the level that shields the face only; else None."""
+def face_ceiling(level, zones, shape, asked=None):
+    """The most steps of 255 the finder layer may change each pixel by, for the level that shields the face only; else None.
+    `asked`: the face the layer's cut-out AIs are asked about (face_alone); other faces in the photo stay at one step."""
     import numpy as np
 
     kept = untouched_parts(level, zones, shape) if level == "balanced" else None
-    return None if kept is None else np.where(kept == 0, np.float32(FACE_MOST), np.float32(255))
+    if kept is None:
+        return None
+    most = np.where(kept == 0, np.float32(1), np.float32(255))
+    if asked is not None:
+        most[with_rim(asked)] = FACE_MOST
+    return most
+
+
+def face_alone(level, zones, you):
+    """Where YOUR face is (bool), for the level that keeps it natural: there the layer's cut-out AIs are also
+    asked for the face alone, or anybody could still make a sticker of just that. Else, or when the parts map
+    shows no face that touches your outline (somebody else's does not count), None."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    if level != "balanced" or not zones:
+        return None
+    faces = np.asarray(Image.open(zones).convert("L").resize((you.shape[1], you.shape[0]), Image.NEAREST)) == 1
+    _, pieces = cv2.connectedComponents(faces.astype(np.uint8), connectivity=8)
+    face = faces & np.isin(pieces, np.unique(pieces[you & faces]))
+    return face if face.any() else None
 
 
 def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=None, parts_file="parts.png", finder_steps=None):
@@ -266,7 +309,7 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
     from cloak.real.pointed import Pointed
 
     tell = tell or (lambda *a, **k: None)
-    layers = layers_now()
+    layers = [for_level(way, level) for way in layers_now()]
     best = layers[0]
     finder_steps = best.how["steps"] if finder_steps is None else finder_steps
     # the layer's time in steps of the first part, and what is left of the progress bar for that first part
@@ -326,6 +369,7 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
 
         tell(0.02 + main_share, "Finishing", force=True)
         free = untouched_parts(level, zones, rgb.shape) if level == "clean" else None
+        face = face_alone(level, zones, you)
         # should the best layer fail (too little memory, a broken file), a smaller one still can
         for way in [best._replace(how={**best.how, "steps": finder_steps}), *layers[1:]]:
             room = free_memory()
@@ -337,8 +381,10 @@ def protect(rgb, level, zones="", steps=STEPS, threads=None, tell=None, seed=Non
                 eyes = finder if way.finders == LAYERS[-1].finders and not way.pointed else finder_team(way.finders)
                 if way.pointed:
                     R.with_extra(way.pointed)
-                    eyes += [Pointed(R.MODELS[name](), margin=PRACTICE["margin"], seed=seed + i) for i, name in enumerate(way.pointed)]
-                out = finder_pass.practise(rgb, out, you, eyes, **way.how, free=free, most=face_ceiling(level, zones, rgb.shape), seed=seed, progress=finishing)
+                    eyes += [Pointed(R.MODELS[name](), margin=PRACTICE["margin"], seed=seed + i, face=face is not None) for i, name in enumerate(way.pointed)]
+                asked = face if way.pointed else None
+                most = face_ceiling(level, zones, rgb.shape, asked)
+                out = finder_pass.practise(rgb, out, you, eyes, **way.how, free=free, most=most, face=asked, seed=seed, progress=finishing)
                 layer = f"added, practised on {', '.join(way.finders + way.pointed)}"
                 break
             except Exception:  # hours of work are in `out`: a failure here must not throw them away
