@@ -1,0 +1,44 @@
+name: race
+
+# The same practice of the painter on two kinds of machines: which one gets further in the same time?
+on:
+  workflow_dispatch:
+    inputs:
+      machines:
+        description: 'JSON list of the machines'
+        default: '["ubuntu-24.04-arm","ubuntu-24.04"]'
+      minutes:
+        description: 'minutes of practice'
+        default: '10'
+      more:
+        description: 'further settings of the practice'
+        default: 'say=5'
+
+permissions:
+  contents: read
+
+jobs:
+  race:
+    name: ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(inputs.machines) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - run: python3 -I ci/get_practice.py practice 0 100 40
+      - run: bash ci/painter.sh
+        env:
+          GROUP: race
+          WORKER: "0"
+          MORE: ${{ inputs.more }}
+          MINUTES: ${{ inputs.minutes }}
+          SHELF: ""

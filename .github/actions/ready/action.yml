@@ -47,6 +47,8 @@ runs:
         if [ "$CROWD" = true ]; then pip install --quiet transformers==5.27.1; fi
         # Google's runtime for its phone models; it wants another OpenCV package, the one above does the same
         pip install --quiet "absl-py~=2.3" "flatbuffers~=25.9" certifi matplotlib
+        # (only for the exams; the practice does without it, and there is none for every kind of processor)
+        if [ "$(uname -m)" != x86_64 ]; then exit 0; fi
         pip install --quiet --no-deps mediapipe==1.5.0
         sudo apt-get -q update > /dev/null && sudo apt-get install -y -q libegl1 libgles2 > /dev/null
         python -c "from mediapipe.tasks.python.core import mediapipe_c_bindings as b; b.load_raw_library(); print('Google models can run')"

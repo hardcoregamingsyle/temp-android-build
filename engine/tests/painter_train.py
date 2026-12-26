@@ -213,7 +213,7 @@ class Swap:
 def quicker(eyes, photos, rng):
     """Which AIs answer faster in half precision on this machine without asking for another change."""
     flags = Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""
-    if not ("avx512_bf16" in flags or "amx_bf16" in flags):
+    if not ("avx512_bf16" in flags or "amx_bf16" in flags or " bf16 " in flags):
         print("half precision: this processor has none", flush=True)
         return set()
     _, rgb, who = photos.next()
