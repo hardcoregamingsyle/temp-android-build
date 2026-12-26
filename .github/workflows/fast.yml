@@ -1,0 +1,209 @@
+name: fast
+
+# Teaches the painter (engine/cloak/painter.py: all the noise in one go) on public photos, many machines
+# together, then asks the AIs about photos it never saw. Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: 'JSON list, one entry per painter: [{"name":"a","workers":2,"more":"lr=1e-3"}]'
+        required: true
+      machines:
+        description: 'JSON list, one entry per machine: [{"group":"a","worker":0,"workers":2,"more":"lr=1e-3"}]'
+        required: true
+      minutes:
+        description: 'minutes of practice'
+        default: '50'
+      parts:
+        description: 'the practice photos are divided into this many parts, a machine takes one'
+        default: '20'
+      photos:
+        description: 'at most this many practice photos on a machine'
+        default: '1000'
+      exam:
+        description: 'photos in the exam of every painter (0 = no exam)'
+        default: '8'
+      exam_more:
+        description: 'further settings of the exam'
+        default: ''
+      start_run:
+        description: 'number of an earlier run of this workflow whose painters (same names) are taken further'
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  shelf:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      numbers: ${{ steps.make.outputs.numbers }}
+      shared: ${{ steps.make.outputs.shared }}
+    steps:
+      - id: make
+        name: A place only this repository's jobs can see, for every painter with several machines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PLAN: ${{ inputs.groups }}
+          RUN: ${{ github.run_id }}
+        run: |
+          numbers="{}"
+          for name in $(jq -r '.[] | select(.workers > 1) | .name' <<< "$PLAN"); do
+            case "$name" in *[!A-Za-z0-9_-]*) echo "odd name"; exit 1;; esac
+            number=$(gh api "repos/$REPO/releases" -f "tag_name=shelf-$RUN-$name" -f "name=shelf" -F draft=true --jq .id)
+            numbers=$(jq -c --arg g "$name" --arg n "$number" '. + {($g): $n}' <<< "$numbers")
+          done
+          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
+          echo "shared=$(jq -c '[.[] | select(.workers > 1)]' <<< "$PLAN")" >> "$GITHUB_OUTPUT"
+
+  practise:
+    needs: shelf
+    name: ${{ matrix.job.group }} ${{ matrix.job.worker }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    permissions:
+      contents: write  # (the shelf)
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.machines) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - run: python3 -I ci/get_practice.py practice "$WORKER" "$PARTS" "$MOST"
+        env:
+          WORKER: ${{ matrix.job.worker }}
+          PARTS: ${{ inputs.parts }}
+          MOST: ${{ inputs.photos }}
+      - name: The earlier painter
+        if: inputs.start_run != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: painter-${{ matrix.job.group }}
+          path: earlier
+          run-id: ${{ inputs.start_run }}
+          github-token: ${{ github.token }}
+      - run: bash ci/painter.sh
+        env:
+          GROUP: ${{ matrix.job.group }}
+          WORKER: ${{ matrix.job.worker }}
+          MORE: ${{ matrix.job.more }}
+          MINUTES: ${{ inputs.minutes }}
+          SHELF: ${{ fromJSON(needs.shelf.outputs.numbers)[matrix.job.group] }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.job.workers > 1 && format('machine-{0}-{1}', matrix.job.group, matrix.job.worker) || format('painter-{0}', matrix.job.group) }}
+          path: out/painter.pt
+          retention-days: 10
+
+  mix:
+    needs: shelf
+    if: needs.shelf.outputs.shared != '[]'
+    name: mix ${{ matrix.group.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    permissions:
+      contents: write  # (the shelf)
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.shelf.outputs.shared) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+      - name: The earlier painter
+        if: inputs.start_run != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: painter-${{ matrix.group.name }}
+          path: earlier
+          run-id: ${{ inputs.start_run }}
+          github-token: ${{ github.token }}
+      - name: Add up what the machines learn
+        run: |
+          START=""
+          if [ -f earlier/painter.pt ]; then START="start=../earlier/painter.pt"; fi
+          cd engine
+          # shellcheck disable=SC2086
+          python -u tests/painter_mix.py "$SHELF" ../out "workers=$WORKERS" minutes=340 $START $MORE
+        env:
+          SHELF: ${{ fromJSON(needs.shelf.outputs.numbers)[matrix.group.name] }}
+          WORKERS: ${{ matrix.group.workers }}
+          MORE: ${{ matrix.group.more }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PYTHONWARNINGS: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: painter-${{ matrix.group.name }}
+          path: out/painter.pt
+          retention-days: 10
+
+  clear:
+    needs: [shelf, practise, mix]
+    if: always() && needs.shelf.outputs.shared != '[]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: The shelf is not needed any more
+        run: jq -r '.[]' <<< "$NUMBERS" | while read -r number; do gh api --method DELETE "repos/$REPO/releases/$number"; done
+        env:
+          NUMBERS: ${{ needs.shelf.outputs.numbers }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+
+  exam:
+    needs: [practise, mix]
+    if: ${{ !cancelled() && inputs.exam != '0' }}
+    name: exam ${{ matrix.group.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(inputs.groups) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: painter-${{ matrix.group.name }}
+          path: made
+      - run: python3 -I ci/get_practice.py exam exam "$((PHOTOS * 2))"
+        env:
+          PHOTOS: ${{ inputs.exam }}
+      - name: Ask the AIs about photos it never saw
+        run: |
+          cd engine
+          python -u tests/painter_masks.py ../exam threads=4
+          # shellcheck disable=SC2086
+          python -u tests/painter_exam.py ../exam ../out/exam.json painter=../made/painter.pt "photos=$PHOTOS" threads=4 $MORE
+        env:
+          PHOTOS: ${{ inputs.exam }}
+          MORE: ${{ inputs.exam_more }}
+          PYTHONWARNINGS: ignore
+          OMP_NUM_THREADS: "4"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exam-${{ matrix.group.name }}
+          path: out/exam.json
+          retention-days: 10
