@@ -385,11 +385,10 @@ int spot_add(spot *s, const void *data, size_t size) {
     char *look = NULL, kind[16] = "";
     int fine = !bad(s, ort->CreateSessionOptions(&how)) && !bad(s, ort->DisablePerSessionThreads(how)) && !bad(s, ort->SetSessionGraphOptimizationLevel(how, ORT_ENABLE_ALL))
         && !bad(s, ort->AddSessionConfigEntry(how, "session.dynamic_block_base", "4")) /* a phone's hands are not equally quick: small shares */
-#ifdef SPOT_NO_ARENA /* (ways to need less memory, tried out in the check run) */
-        && !bad(s, ort->DisableCpuMemArena(how))
-#endif
-#ifdef SPOT_NO_PATTERN
-        && !bad(s, ort->DisableMemPattern(how))
+        && !bad(s, ort->DisableCpuMemArena(how)) /* its pool would keep everything an AI ever needed: several times as much */
+        && !bad(s, ort->DisableMemPattern(how)) /* and it would plan one big block for each AI: more again, and no quicker */
+#ifndef SPOT_FOLD /* (tried both ways in the check run) */
+        && !bad(s, ort->AddSessionConfigEntry(how, "optimization.disable_specified_optimizers", "ConstantFolding")) /* folded, every half-size weight is held twice as large as in the file */
 #endif
         && !bad(s, ort->CreateSessionFromArray(s->env, data, size, how, &e.net))
         && !bad(s, ort->SessionGetModelMetadata(e.net, &about)) && !bad(s, ort->ModelMetadataLookupCustomMetadataMap(about, s->store, "look", &look));

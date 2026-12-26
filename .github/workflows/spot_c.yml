@@ -88,7 +88,7 @@ jobs:
           /usr/bin/time -f "all of them on one large photo: %M KB of memory at most, %e s" ./spot_plain looks 2 4000 3000 noise.bin
       - name: How much memory each AI takes, and with what setting
         run: |
-          for more in "" "-DSPOT_NO_ARENA" "-DSPOT_NO_ARENA -DSPOT_NO_PATTERN"; do
+          for more in "" "-DSPOT_FOLD"; do
             # shellcheck disable=SC2086
             OUT=spot_plain bash ci/spot_lib.sh $more > /dev/null
             for ai in looks/look_*.onnx; do
