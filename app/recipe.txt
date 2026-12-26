@@ -1,1 +1,1 @@
-ais=u2netp+mobilesam+efficientsam;looks=48;rate=0.4;blur=1;plain=0
+ais=pphumanseg+mobilesam+efficientsam+sam2+efficientvit;guide=1;asked=1;drown=0.3;scraps=1;rate=0.7;slow=0.2;plain=0;blur=1;looks=64
