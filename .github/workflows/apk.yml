@@ -52,9 +52,9 @@ jobs:
           import sys; sys.path[:0] = ["engine", "engine/tests"]
           import torch, painter_export
           from cloak import painter
-          torch.manual_seed(5); net = painter.Painter()
+          torch.manual_seed(5); net = painter.Painter(skin=64, mix=32)
           with torch.no_grad():
-              net.leave.weight.normal_(0, 0.05); net.wall.normal_(0, 1)
+              net.leave.weight.normal_(0, 0.02); net.wall.normal_(0, 1); net.skin.normal_(0, 0.7)
           print("random numbers:", painter_export.write(net, "app/assets/painter.bin"), "bytes")
           E
           fi
