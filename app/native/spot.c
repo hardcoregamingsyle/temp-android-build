@@ -33,7 +33,8 @@
 #define CLICKS 16        /* what an AI is asked: three times five clicks on the person, and one tap, */
 #define BOXES 2          /* and two boxes round them */
 #define GRID 32          /* the map of the people as long as nobody is found: everywhere alike */
-#define SCRATCH (3 * (size_t)CANVAS * CANVAS * 3 / 2) /* what bringing a picture to another size needs at most: an app may enlarge it by half */
+#define MOVED (CANVAS * 8 / 5 + 8) /* a framed picture is at most this long: up to 3 tenths of a side come on at each end */
+#define SCRATCH (3 * (size_t)MOVED * MOVED * 3 / 2) /* what bringing a picture to another size needs at most: an app may enlarge it by half */
 
 /* ---- many hands ---- */
 
@@ -423,7 +424,7 @@ int spot_add(spot *s, const void *data, size_t size) {
 }
 
 int spot_read(const char *words, spot_recipe *how) {
-    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f, .guide = 0, .fit = 0};
+    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f, .guide = 0, .fit = 0, .moves = 1};
     while (*words) {
         char name[16];
         float v;
@@ -440,6 +441,7 @@ int spot_read(const char *words, spot_recipe *how) {
         else if (!strcmp(name, "wide")) how->wide = v;
         else if (!strcmp(name, "guide")) how->guide = v > 0;
         else if (!strcmp(name, "fit")) how->fit = v > 0;
+        else if (!strcmp(name, "moves")) how->moves = v > 0;
         else if (strcmp(name, "asked") && strcmp(name, "scraps") && strcmp(name, "drown")) return 0;
         words += n + (words[n] == ';');
     }
@@ -455,6 +457,11 @@ typedef struct {
     int sent, sh, sw, dy, dx;     /* on its way an app has brought it to sh x sw and saved it, the JPEG's blocks shifted so far */
     float quality;
     int64_t at[2];                /* where the piece begins, in 32nds of the photo */
+    int moved;                    /* turned a little, or framed, as photo apps and screenshots do: then `from` is the crop that is */
+    float angle, corner;          /* turned so far (what comes in at the corners black, 0, or white, 1) */
+    int pad[4];                   /* and framed (left, right, top, bottom) in this colour, */
+    float frame[3];
+    part piece;                   /* and `piece` is what is looked at of that framed picture */
 } view;
 
 typedef struct {
@@ -468,6 +475,9 @@ typedef struct {
     float *sure;                  /* and how sure that is (above 0: somebody) */
     float *asked;                 /* scratch: the person and the photo in cells of the AI's square, then the clicks and the boxes */
     float *now, *was, *mid;       /* scratch: a part of the photo with noise and without; and for the scaling */
+    float *moved;                 /* scratch of a moved view: its piece with noise and without */
+    size_t room_moved;
+    uint8_t *touched;             /* and which pixels of the crop it was made of; h x w */
     float *seen, *before;         /* what the AI is shown, side x side: with noise and without */
     float *sent;                  /* the picture as an app would send it, and four more planes for its JPEG */
     size_t room_sent;
@@ -537,35 +547,150 @@ static int beginning(int n, int p, double unit, int side, uint64_t *seed) {
     return high >= low ? low + below(seed, high - low + 1) : at_least(at_most(low, last), 0);
 }
 
-static view another_view(const canvas *c, const eye *e, float plain, float wide, uint64_t *seed) {
+/* ---- turned a little, or framed ---- */
+
+/* as the edits the noise was first taught with (engine/cloak/finder_pass.py): 1 in 5 turned by up to 10 degrees, the
+ * corners black or white, and 1 in 4 framed, black, white or in any colour */
+static void turned_or_framed(view *v, uint64_t *seed) {
+    if (chance(seed) < 0.2f) {
+        v->angle = (2 * chance(seed) - 1) * 10.0f * 3.14159265f / 180;
+        v->corner = chance(seed) < 0.5f;
+    }
+    if (chance(seed) < 0.25f) {
+        for (int i = 0; i < 4; i++) v->pad[i] = (int)(chance(seed) * 0.3f * (float)(i < 2 ? v->from.w : v->from.h));
+        float kind = chance(seed);
+        for (int k = 0; k < 3; k++) v->frame[k] = kind < 0.4f ? 0.004f : kind < 0.7f ? 1.0f : chance(seed);
+    }
+    v->moved = v->angle != 0 || v->pad[0] || v->pad[1] || v->pad[2] || v->pad[3];
+}
+
+/* where a place of the crop (in pixels) lands in the turned, framed picture */
+static void carried(const view *v, float y, float x, float *to_y, float *to_x) {
+    float h = (float)v->from.h, w = (float)v->from.w, cs = cosf(v->angle), sn = sinf(v->angle);
+    float dy = y - h / 2, dx = (v->mirrored ? w - x : x) - w / 2;
+    *to_x = cs * dx + sn * dy + w / 2 + (float)v->pad[0];
+    *to_y = -sn * dx + cs * dy + h / 2 + (float)v->pad[2];
+}
+
+/* and back: which place of the crop is seen at this place of the picture; 0: none (the frame, or a corner) */
+static int carried_back(const view *v, float Y, float X, float *y, float *x) {
+    float h = (float)v->from.h, w = (float)v->from.w, cs = cosf(v->angle), sn = sinf(v->angle);
+    float cy = Y - (float)v->pad[2], cx = X - (float)v->pad[0];
+    if (cy < 0 || cy >= h || cx < 0 || cx >= w) return 0;
+    float dy = cy - h / 2, dx = cx - w / 2;
+    *x = cs * dx - sn * dy + w / 2;
+    *y = sn * dx + cs * dy + h / 2;
+    if (*x < 0 || *x >= w || *y < 0 || *y >= h) return 0;
+    if (v->mirrored) *x = w - *x;
+    return 1;
+}
+
+typedef struct { const view *v; const float *in; float *out; } moving;
+
+/* one row of the piece: every pixel from the four of the crop round where it comes from, or the colour of the frame or corner */
+static void move_unit(void *what, int y) {
+    const moving *m = what;
+    const view *v = m->v;
+    int h = v->from.h, w = v->from.w, ph = v->piece.h, pw = v->piece.w;
+    size_t src = (size_t)h * w, planes = (size_t)ph * pw;
+    float cs = cosf(v->angle), sn = sinf(v->angle);
+    int cy = v->piece.top + y - v->pad[2];
+    for (int x = 0; x < pw; x++) {
+        int cx = v->piece.left + x - v->pad[0];
+        float *to = m->out + (size_t)y * pw + x;
+        if (cy < 0 || cy >= h || cx < 0 || cx >= w) {
+            for (int k = 0; k < 3; k++) to[k * planes] = v->frame[k];
+            continue;
+        }
+        float dy = (float)cy + 0.5f - (float)h / 2, dx = (float)cx + 0.5f - (float)w / 2;
+        float sx = cs * dx - sn * dy + (float)w / 2 - 0.5f, sy = sn * dx + cs * dy + (float)h / 2 - 0.5f;
+        if (v->mirrored) sx = (float)(w - 1) - sx;
+        int x0 = (int)floorf(sx), y0 = (int)floorf(sy);
+        float fx = sx - (float)x0, fy = sy - (float)y0;
+        for (int k = 0; k < 3; k++) {
+            const float *in = m->in + k * src;
+            float sum = 0;
+            for (int i = 0; i < 4; i++) {
+                int yy = y0 + i / 2, xx = x0 + i % 2;
+                float share = (i / 2 ? fy : 1 - fy) * (i % 2 ? fx : 1 - fx);
+                sum += share * (yy >= 0 && yy < h && xx >= 0 && xx < w ? in[(size_t)yy * w + xx] : v->corner);
+            }
+            to[k * planes] = sum;
+        }
+    }
+}
+
+/* the way back: what every pixel of the piece is told goes to the pixels of the crop it was made of, by the same shares */
+static void move_back(const view *v, const float *way, float *out, uint8_t *touched) {
+    int h = v->from.h, w = v->from.w, ph = v->piece.h, pw = v->piece.w;
+    size_t src = (size_t)h * w, planes = (size_t)ph * pw;
+    float cs = cosf(v->angle), sn = sinf(v->angle);
+    memset(out, 0, sizeof(float) * 3 * src);
+    memset(touched, 0, src);
+    for (int y = 0; y < ph; y++) {
+        int cy = v->piece.top + y - v->pad[2];
+        if (cy < 0 || cy >= h) continue;
+        for (int x = 0; x < pw; x++) {
+            int cx = v->piece.left + x - v->pad[0];
+            if (cx < 0 || cx >= w) continue;
+            float dy = (float)cy + 0.5f - (float)h / 2, dx = (float)cx + 0.5f - (float)w / 2;
+            float sx = cs * dx - sn * dy + (float)w / 2 - 0.5f, sy = sn * dx + cs * dy + (float)h / 2 - 0.5f;
+            if (v->mirrored) sx = (float)(w - 1) - sx;
+            int x0 = (int)floorf(sx), y0 = (int)floorf(sy);
+            float fx = sx - (float)x0, fy = sy - (float)y0;
+            const float *from = way + (size_t)y * pw + x;
+            for (int i = 0; i < 4; i++) {
+                int yy = y0 + i / 2, xx = x0 + i % 2;
+                float share = (i / 2 ? fy : 1 - fy) * (i % 2 ? fx : 1 - fx);
+                if (share <= 0 || yy < 0 || yy >= h || xx < 0 || xx >= w) continue;
+                size_t at = (size_t)yy * w + xx;
+                for (int k = 0; k < 3; k++) out[k * src + at] += share * from[k * planes];
+                touched[at] = 1;
+            }
+        }
+    }
+}
+
+static view another_view(const canvas *c, const eye *e, float plain, float wide, int moves, uint64_t *seed) {
     view v = {.from = {0, 0, c->h, c->w}, .quality = 95};
     if (chance(seed) >= plain) {
         if (chance(seed) < 0.35f) v.sent = 1; /* only sent through an app */
         else {
             if (chance(seed) < 0.8f) v.from = cropped(c, seed);
             v.mirrored = chance(seed) < 0.25f;
+            if (moves) turned_or_framed(&v, seed);
             v.sent = chance(seed) < 0.6f;
         }
     }
+    part all = v.from; /* the picture the pieces are taken from */
+    if (v.moved) v.piece = all = (part){0, 0, v.from.h + v.pad[2] + v.pad[3], v.from.w + v.pad[0] + v.pad[1]};
     v.h = v.w = e->side;
     if (e->kind != WHOLE && wide > 0 && chance(seed) < wide) {
-        double most = at_least(v.from.h, v.from.w);
-        if (e->kind == PIECE) { v.h = at_least((int)lrint(v.from.h * e->side / most), 1); v.w = at_least((int)lrint(v.from.w * e->side / most), 1); }
+        double most = at_least(all.h, all.w);
+        if (e->kind == PIECE) { v.h = at_least((int)lrint(all.h * e->side / most), 1); v.w = at_least((int)lrint(all.w * e->side / most), 1); }
         v.at[0] = below(seed, UNITS / 2 + 1); v.at[1] = below(seed, UNITS / 2 + 1);
     } else if (e->kind != WHOLE) {
-        part p = v.from;
+        part p = all;
         double most = p.h > p.w ? p.h : p.w, uy = (e->kind == STRETCHED ? p.h : most) / UNITS, ux = (e->kind == STRETCHED ? p.w : most) / UNITS;
         int y = p.h / 2, x = p.w / 2, h = at_most((int)lrint(uy * UNITS / 2), p.h), w = at_most((int)lrint(ux * UNITS / 2), p.w);
-        somebody_in(c, p, seed, &y, &x);
+        if (v.moved) {
+            int in_y = v.from.h / 2, in_x = v.from.w / 2;
+            float to_y, to_x;
+            somebody_in(c, v.from, seed, &in_y, &in_x);
+            carried(&v, (float)in_y + 0.5f, (float)in_x + 0.5f, &to_y, &to_x);
+            y = at_most(at_least((int)to_y, 0), p.h - 1); x = at_most(at_least((int)to_x, 0), p.w - 1);
+        } else somebody_in(c, p, seed, &y, &x);
         int ky = beginning(p.h, y, uy, h, seed), kx = beginning(p.w, x, ux, w, seed);
-        v.from = (part){p.top + at_most((int)lrint(ky * uy), p.h - h), p.left + at_most((int)lrint(kx * ux), p.w - w), h, w};
+        part cut = {p.top + at_most((int)lrint(ky * uy), p.h - h), p.left + at_most((int)lrint(kx * ux), p.w - w), h, w};
+        if (v.moved) v.piece = cut; else v.from = cut;
         if (e->kind == PIECE) { v.h = at_most((int)lrint(h * e->side / (uy * UNITS / 2)), e->side); v.w = at_most((int)lrint(w * e->side / (ux * UNITS / 2)), e->side); }
         v.at[0] = ky;
-        v.at[1] = v.mirrored ? at_least((int)lrint((p.w - w - (v.from.left - p.left)) / ux), 0) : kx;
+        v.at[1] = v.mirrored && !v.moved ? at_least((int)lrint((p.w - w - (cut.left - p.left)) / ux), 0) : kx; /* (a moved picture is mirrored already) */
     }
     if (v.sent) {
         float scale = 0.5f * powf(3.0f, chance(seed)); /* half to one and a half times the size */
-        v.sh = at_least((int)lrintf((float)v.from.h * scale), 16); v.sw = at_least((int)lrintf((float)v.from.w * scale), 16);
+        part looked = v.moved ? v.piece : v.from;
+        v.sh = at_least((int)lrintf((float)looked.h * scale), 16); v.sw = at_least((int)lrintf((float)looked.w * scale), 16);
         v.quality = 40.0f + 55.0f * chance(seed);
         v.dy = below(seed, 8); v.dx = below(seed, 8);
     }
@@ -576,9 +701,10 @@ typedef struct { taps down, across, down2, across2; } ways; /* to the app's size
 
 static int make_ways(ways *t, const view *v) {
     *t = (ways){0};
-    int h = v->sent ? v->sh : v->from.h, w = v->sent ? v->sw : v->from.w;
-    if (v->sent && !(make_taps(&t->down, v->from.h, h, 1, 0) && make_taps(&t->across, v->from.w, w, 1, 0))) return 0;
-    return make_taps(&t->down2, h, v->h, 2, 0) && make_taps(&t->across2, w, v->w, 2, v->mirrored);
+    part looked = v->moved ? v->piece : v->from;
+    int h = v->sent ? v->sh : looked.h, w = v->sent ? v->sw : looked.w;
+    if (v->sent && !(make_taps(&t->down, looked.h, h, 1, 0) && make_taps(&t->across, looked.w, w, 1, 0))) return 0;
+    return make_taps(&t->down2, h, v->h, 2, 0) && make_taps(&t->across2, w, v->w, 2, v->mirrored && !v->moved);
 }
 static void drop_ways(ways *t) { drop_taps(&t->down); drop_taps(&t->across); drop_taps(&t->down2); drop_taps(&t->across2); }
 
@@ -661,9 +787,11 @@ static int outline(const canvas *c, const view *v, int side, float *you, float *
     int n = 0;
     for (int i = 0; i < PLACES; i++) {
         float y = ((float)(i / CELLS) + 0.5f) * (float)side / CELLS, x = ((float)(i % CELLS) + 0.5f) * (float)side / CELLS;
-        int in = y < (float)v->h && x < (float)v->w;
-        float across = x / (float)v->w;
-        int here = in && surely(c, (float)v->from.top + y / (float)v->h * (float)v->from.h, (float)v->from.left + (v->mirrored ? 1 - across : across) * (float)v->from.w) > 0;
+        int in = y < (float)v->h && x < (float)v->w, here;
+        float across = x / (float)v->w, at_y, at_x;
+        if (!v->moved) here = in && surely(c, (float)v->from.top + y / (float)v->h * (float)v->from.h, (float)v->from.left + (v->mirrored ? 1 - across : across) * (float)v->from.w) > 0;
+        else here = in && carried_back(v, (float)v->piece.top + y / (float)v->h * (float)v->piece.h, (float)v->piece.left + across * (float)v->piece.w, &at_y, &at_x)
+                 && surely(c, (float)v->from.top + at_y, (float)v->from.left + at_x) > 0;
         photo[i] = (float)in; you[i] = (float)here;
         n += here;
     }
@@ -793,7 +921,8 @@ static void add_way_unit(void *what, int y) {
         for (int x = 0; x < f.w; x++) to[x] += v[x] * p->size;
     }
     float *votes = c->votes + at;
-    for (int x = 0; x < f.w; x++) votes[x] += 1;
+    if (p->v->moved) for (int x = 0; x < f.w; x++) votes[x] += c->touched[from + x];
+    else for (int x = 0; x < f.w; x++) votes[x] += 1;
 }
 
 /* numbers of ours as an AI wants them */
@@ -836,10 +965,24 @@ static int one_look(spot *s, team *t, canvas *c, const eye *e, const view *v, in
         if (!c->sent) { c->room_sent = 0; return SPOT_NO_MEMORY; }
     }
     if (!make_ways(&by, v)) goto out;
+    size_t looked = v->moved ? 3 * (size_t)v->piece.h * v->piece.w : 0;
+    if (2 * looked > c->room_moved) {
+        free(c->moved);
+        c->room_moved = 2 * looked;
+        c->moved = malloc(sizeof(float) * c->room_moved);
+        if (!c->moved) { c->room_moved = 0; goto out; }
+    }
     region p = {.c = c, .v = v};
     each(t, now_unit, &p, v->from.h);
-    if (e->clean || guide) show(t, c, v, &by, c->was, e->side, c->before);
-    if (!guide) show(t, c, v, &by, c->now, e->side, c->seen);
+    const float *with = c->now, *without = c->was;
+    if (v->moved) {
+        moving a = {v, c->now, c->moved}, b = {v, c->was, c->moved + looked};
+        each(t, move_unit, &a, v->piece.h);
+        each(t, move_unit, &b, v->piece.h);
+        with = c->moved; without = c->moved + looked;
+    }
+    if (e->clean || guide) show(t, c, v, &by, without, e->side, c->before);
+    if (!guide) show(t, c, v, &by, with, e->side, c->seen);
     float *you = c->asked, *clicks = you + 2 * PLACES, *boxes = clicks + 2 * CLICKS;
     if (e->outline) {
         int people = outline(c, v, e->side, you, you + PLACES);
@@ -865,12 +1008,18 @@ static int one_look(spot *s, team *t, canvas *c, const eye *e, const view *v, in
     if (guide) { (void)people_found(s, c, out[0]); answer = SPOT_FINE; goto out; }
     float *way = NULL;
     if (bad(s, ort->GetTensorMutableData(out[0], (void **)&way))) goto out;
-    trace_back(t, c, v, &by, way, e->side, c->was);
-    size_t m = 3 * (size_t)v->from.h * v->from.w;
+    size_t m = 3 * (size_t)v->from.h * v->from.w, told = m;
+    if (v->moved) {
+        trace_back(t, c, v, &by, way, e->side, c->moved);
+        move_back(v, c->moved, c->was, c->touched);
+        told = 0;
+        for (size_t i = 0; i < m / 3; i++) told += c->touched[i];
+        told *= 3;
+    } else trace_back(t, c, v, &by, way, e->side, c->was);
     double sum = 0;
     for (size_t i = 0; i < m; i++) sum += fabsf(c->was[i]);
     if (isfinite(sum) && sum > 0) {
-        p.in = c->was; p.size = (float)((double)m / sum);
+        p.in = c->was; p.size = (float)((double)told / sum);
         each(t, add_way_unit, &p, v->from.h);
     }
     answer = SPOT_FINE;
@@ -1119,10 +1268,10 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
     c.now = malloc(n * 3 * sizeof(float)); c.was = malloc(n * 3 * sizeof(float));
     c.mid = malloc((SCRATCH + square) * sizeof(float));
     c.seen = malloc(square * sizeof(float)); c.before = malloc(square * sizeof(float));
-    c.who = malloc(256 * 256); c.sure = malloc(256 * 256 * sizeof(float));
+    c.who = malloc(256 * 256); c.sure = malloc(256 * 256 * sizeof(float)); c.touched = malloc(n);
     c.asked = malloc((2 * PLACES + 2 * CLICKS + 4 * BOXES) * sizeof(float));
     d.half = malloc((size_t)height * d.w * 3 * sizeof(float));
-    if (!c.photo || !c.room || !c.raw || !c.m || !c.v || !c.pull || !c.votes || !c.now || !c.was || !c.mid || !c.seen || !c.before || !c.who || !c.sure || !c.asked || !d.half
+    if (!c.photo || !c.room || !c.raw || !c.m || !c.v || !c.pull || !c.votes || !c.now || !c.was || !c.mid || !c.seen || !c.before || !c.who || !c.sure || !c.asked || !c.touched || !d.half
         || !make_taps(&d.across, width, d.w, 1, 0) || !make_taps(&d.down, height, d.h, 1, 0)) goto out;
     for (int i = 0; i < GRID * GRID; i++) c.who[i] = 1, c.sure[i] = 1;
     each(&t, narrow_unit, &d, height);
@@ -1152,7 +1301,7 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
         for (int k = 0; k < together; k++) {
             int look = step * together + k;
             const eye *e = &s->eyes[painters[look % painting]];
-            view v = another_view(&c, e, how->plain, wide, &seed);
+            view v = another_view(&c, e, how->plain, wide, how->moves, &seed);
             answer = one_look(s, &t, &c, e, &v, 0, &seed);
             if (answer != SPOT_FINE) goto out;
             if (told && told(who, look + 1, steps * together)) { answer = SPOT_STOPPED; goto out; }
@@ -1169,7 +1318,7 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
 out:
     send_home(&t);
     free(c.photo); free(c.room); free(c.raw); free(c.m); free(c.v); free(c.pull); free(c.votes); free(c.now); free(c.was);
-    free(c.mid); free(c.seen); free(c.before); free(c.who); free(c.sure); free(c.asked); free(c.sent); free(d.half);
+    free(c.mid); free(c.seen); free(c.before); free(c.who); free(c.sure); free(c.asked); free(c.sent); free(c.moved); free(c.touched); free(d.half);
     drop_taps(&d.across); drop_taps(&d.down); drop_taps(&d.across1); drop_taps(&d.down1);
     return answer;
 }
@@ -1187,7 +1336,7 @@ int spot_try_view(const float *photo, int h, int w, int side, int kind, float pl
     canvas c = {.h = h, .w = w, .gh = GRID, .gw = GRID, .who = who, .sure = people};
     for (int i = 0; i < GRID * GRID; i++) c.all += who[i] = people[i] > 0;
     c.mid = malloc((SCRATCH + 3 * (size_t)side * side) * sizeof(float));
-    view v = another_view(&c, &e, plain, wide, &seed);
+    view v = another_view(&c, &e, plain, wide, 1, &seed);
     if (!questions(asked, outline(&c, &v, side, asked, asked + PLACES), &seed, asked + 2 * PLACES, asked + 2 * PLACES + 2 * CLICKS)) return -1;
     c.room_sent = v.sent ? room_for_sent(&v) : 0;
     c.sent = malloc(sizeof(float) * (c.room_sent + 1));
@@ -1197,12 +1346,26 @@ int spot_try_view(const float *photo, int h, int w, int side, int kind, float pl
         for (int y = 0; y < v.from.h; y++) memcpy(in + (k * m) + (size_t)y * v.from.w, photo + k * n + (size_t)(v.from.top + y) * w + v.from.left, sizeof(float) * (size_t)v.from.w);
     ways by;
     make_ways(&by, &v);
-    show(&t, &c, &v, &by, in, side, seen);
-    trace_back(&t, &c, &v, &by, way, side, out);
+    if (v.moved) {
+        size_t looked = 3 * (size_t)v.piece.h * v.piece.w;
+        float *piece = malloc(looked * sizeof(float));
+        uint8_t *touched = malloc(m);
+        moving a = {&v, in, piece};
+        each(&t, move_unit, &a, v.piece.h);
+        show(&t, &c, &v, &by, piece, side, seen);
+        trace_back(&t, &c, &v, &by, way, side, piece);
+        move_back(&v, piece, out, touched);
+        free(piece); free(touched);
+    } else {
+        show(&t, &c, &v, &by, in, side, seen);
+        trace_back(&t, &c, &v, &by, way, side, out);
+    }
     memset(back, 0, 3 * n * sizeof(float));
     for (int k = 0; k < 3; k++)
         for (int y = 0; y < v.from.h; y++) memcpy(back + k * n + (size_t)(v.from.top + y) * w + v.from.left, out + (k * m) + (size_t)y * v.from.w, sizeof(float) * (size_t)v.from.w);
-    int all[] = {v.from.top, v.from.left, v.from.h, v.from.w, v.h, v.w, v.mirrored, v.sent, v.sh, v.sw, v.dy, v.dx, (int)(v.quality * 1000), (int)v.at[0], (int)v.at[1]};
+    int all[] = {v.from.top, v.from.left, v.from.h, v.from.w, v.h, v.w, v.mirrored, v.sent, v.sh, v.sw, v.dy, v.dx, (int)(v.quality * 1000), (int)v.at[0], (int)v.at[1],
+                 v.moved, (int)lrintf(v.angle * 1e6f), (int)v.corner, v.pad[0], v.pad[1], v.pad[2], v.pad[3], (int)lrintf(v.frame[0] * 1e6f), (int)lrintf(v.frame[1] * 1e6f),
+                 (int)lrintf(v.frame[2] * 1e6f), v.piece.top, v.piece.left, v.piece.h, v.piece.w};
     memcpy(about, all, sizeof all);
     drop_ways(&by);
     free(in); free(out); free(c.mid); free(c.sent);
