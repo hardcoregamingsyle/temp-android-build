@@ -1,0 +1,102 @@
+name: arm
+# The file that is handed over (ARM only), on Android running on a real ARM processor, like the phone it is for.
+# The virtual phones of apk.yml have a PC processor and are given the file that also holds the PC part.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  suite:
+    name: use the app like a person would
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The file that is handed over
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          run="$(tr -dc '0-9' < signed/from_run)"
+          gh run download "$run" --repo "$REPO" --name apk --dir apk
+          python3 -I ci/put_signature.py apk/aligned-arm.apk signed/cloak-arm.sig apk/cloak-arm.apk
+          echo "8bbf849a16e2248f6f3cd347b238aa24a7e9f3f9735c893796e5ce59f8be2552  apk/cloak-arm.apk" | sha256sum -c
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: |
+          pip install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95 pillow-heif==1.9.0
+      - name: Android on the machine's own ARM processor
+        run: bash ci/redroid.sh
+      - name: Use the app like a person would
+        run: python test/phone_test.py apk/cloak-arm.apk seen
+        env:
+          PYTHONWARNINGS: ignore
+      - name: What the phone noted, if something went wrong
+        if: failure()
+        run: adb logcat -d -v time | grep -iE 'cloak|onnx|libspot|lowmemory|lmkd|FATAL|Killing' | tail -n 80 || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm-suite
+          path: |
+            seen/*.png
+            seen/*.txt
+            seen/*.json
+          retention-days: 5
+
+  exam:
+    name: ask the AIs about the ARM copies
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - run: pip install --quiet pillow-heif==1.9.0
+      - name: The file that is handed over
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          run="$(tr -dc '0-9' < signed/from_run)"
+          gh run download "$run" --repo "$REPO" --name apk --dir apk
+          python3 -I ci/put_signature.py apk/aligned-arm.apk signed/cloak-arm.sig apk/cloak-arm.apk
+          echo "8bbf849a16e2248f6f3cd347b238aa24a7e9f3f9735c893796e5ce59f8be2552  apk/cloak-arm.apk" | sha256sum -c
+      - name: The exam's photos
+        run: |
+          python3 -I ci/get_practice.py exam exam 100
+          cd engine && python -u tests/painter_masks.py ../exam threads=4
+        env:
+          PYTHONWARNINGS: ignore
+      - name: Android on the machine's own ARM processor
+        run: bash ci/redroid.sh
+      - name: The app protects them
+        run: python test/phone_batch.py apk/cloak-arm.apk seen exam 20 12
+        env:
+          PYTHONWARNINGS: ignore
+      - name: Ask the AIs about the copies
+        run: |
+          docker stop phone > /dev/null # the judges get the whole machine
+          AIS=$(unzip -p apk/cloak-arm.apk assets/looks/recipe.txt | tr ';' '\n' | sed -n 's/^ais=//p')
+          # without Google's two finders: there is no runtime of theirs for this processor
+          cd engine && python -u tests/painter_exam.py ../exam ../out "painters=phone:given=../seen/phone;ais=$AIS" skip=20 photos=12 \
+            travels=nothing,app_upload finders=u2netp,isnet,modnet,silueta,u2net_human,birefnet threads=4
+        env:
+          PYTHONWARNINGS: ignore
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm-exam
+          path: out/*.json
+          retention-days: 5

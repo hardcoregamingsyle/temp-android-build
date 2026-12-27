@@ -336,7 +336,9 @@ def choose(names, api):
         shot("picker_empty")
         raise RuntimeError("no photo in the picker")
     shot("picker_many")
-    wait(r"^(add|done|select)\b", seconds=20).tap()
+    add = wait(r"^(add|done|select)\b", seconds=20)
+    print("   the picker's button says:", add.text or add.desc, "for", len(names), "photos", flush=True)
+    add.tap()
 
 
 def share_from_files(names):

@@ -6,6 +6,7 @@ and no photo leaves the machine.
     python phone_batch.py <apk> <out folder> <exam folder> <skip> <count>
 """
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -21,6 +22,38 @@ BATCH = 4  # few enough to be all in sight in the phone's picker
 
 def small(path):
     return np.asarray(Image.open(path).convert("RGB").resize((96, 96), Image.BILINEAR), np.float32)
+
+
+def messages():
+    """The words of the app's own messages (no pictures)."""
+    said = t.sh("dumpsys notification --noredact", check=False)
+    return " | ".join(re.findall(r"android\.(?:title|text)=String \((.*?)\)\s*$", said, re.M))[:300]
+
+
+def why_not():
+    """What the phone knows about a photo that did not come."""
+    print("--- the app's messages:", messages(), flush=True)
+    print("--- is the app running:", t.sh(f"pidof {t.PKG}", check=False).strip() or "no", flush=True)
+    print("--- why it ended, if it did:", t.sh(f"dumpsys activity exit-info {t.PKG} | head -n 30", check=False), flush=True)
+    print(t.sh("logcat -d -v time | grep -iE 'cloak|onnx|libspot|lowmemory|lmkd|am_kill|am_proc_died|FATAL|Killing' | tail -n 60", check=False), flush=True)
+    t.open_app()
+    time.sleep(3)
+    print("--- on the app's screen:", [n.text or n.desc for n in t.screen() if n.package == t.PKG and (n.text or n.desc)], flush=True)
+
+
+def waited_for(before, count, seconds):
+    """Like phone_test.arrived, saying how the app is getting on."""
+    end, said, began = time.time() + seconds, "", time.time()
+    while True:
+        new = [n for n in t.gallery() if n not in before]
+        if len(new) >= count or time.time() > end:
+            time.sleep(1.5)
+            return [n for n in t.gallery() if n not in before]
+        now = messages()
+        if now != said:
+            print(f"   {time.time() - began:4.0f}s {len(new)} of {count} saved; {now}", flush=True)
+            said = now
+        time.sleep(10)
 
 
 def main():
@@ -53,7 +86,9 @@ def main():
         if api >= 33 and not asked:
             t.wait(r"^allow$", seconds=40).tap()  # the question about messages, asked once
             asked = True
-        new = t.arrived(before, len(batch), len(batch) * t.EACH)
+        new = waited_for(before, len(batch), len(batch) * t.EACH)
+        if len(new) != len(batch):
+            why_not()
         assert len(new) == len(batch), f"{len(new)} of {len(batch)} protected"
         left = {name: small(t.WORK / f"{name}.jpg") for name in batch}
         for saved in new:
