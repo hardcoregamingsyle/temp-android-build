@@ -11,6 +11,9 @@ public final class Restart extends BroadcastReceiver {
         String what = intent.getAction();
         if (Intent.ACTION_BOOT_COMPLETED.equals(what)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(what)) {
+            if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(what)) {
+                new Prefs(context).forgetPhone();
+            }
             NewPhotos.resume(context.getApplicationContext());
         }
     }

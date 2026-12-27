@@ -2,7 +2,7 @@ Cloak is made with the work of others. Thank you.
 
 ONNX Runtime 1.32.0 does the sums. Copyright (c) Microsoft Corporation. MIT licence, below. (What it is made of in turn: github.com/microsoft/onnxruntime, ThirdPartyNotices.txt)
 
-These small AIs are inside, each only the part that reads a photo, brought into another file format together with the way back through it. All under the Apache licence 2.0, below:
+These small AIs are inside, each only the parts needed to work out the noise, brought into another file format together with the way back through them. All under the Apache licence 2.0, below:
 
 @@AIS@@
 

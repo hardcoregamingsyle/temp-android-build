@@ -514,11 +514,20 @@ def look_of(name, centred=1.0, loud=1.0, asked=0, scraps=0, drown=1.0, guide=Fal
     return lying if given else seen, dict(side=side, kind="stretched" if sam.stretched else "piece", ends=("way", "goal"), place=given, wants=wants)
 
 
+# the words of a recipe the phone knows: spot_read (spot.c) and Painter.java (ais=, small=)
+PHONE_WORDS = {"ais", "small", "looks", "together", "rate", "slow", "keep", "plain", "blur", "wide", "guide", "fit", "moves", "rare",
+               "asked", "scraps", "drown"}
+
+
 def main():
     folder, names, further = Path(sys.argv[1]), sys.argv[2].split(","), [a for a in sys.argv[3:] if "=" not in a]
     words = dict(a.split("=") for a in sys.argv[3:] if "=" in a)
     if Path(sys.argv[2]).is_file():
-        words = {**dict(w.split("=") for w in Path(sys.argv[2]).read_text().strip().split(";")), **words}
+        written = dict(w.split("=") for w in Path(sys.argv[2]).read_text().strip().split(";"))
+        unknown = set(written) - PHONE_WORDS
+        if unknown:  # the phone refuses a recipe with a word it does not know: better found out here
+            raise SystemExit(f"the phone does not know {sorted(unknown)} of this recipe")
+        words = {**written, **words}
         names = words["ais"].split("+")
     goals = {k: kind(words[k]) for k, kind in (("asked", int), ("scraps", int), ("drown", float)) if k in words}
     guided = float(words.get("guide", 0)) > 0

@@ -135,6 +135,64 @@ final class Prefs {
         }
     }
 
+    // ---- what the phone turned out to be like ----
+
+    /** Milliseconds a look takes while the phone charges, in the background; 0 = not known. */
+    long pace() {
+        return store.getLong("pace", 0);
+    }
+
+    void setPace(long milliseconds) {
+        store.edit().putLong("pace", milliseconds).apply();
+    }
+
+    /** The process that is at work on a photo now; 0 = none. */
+    int paintingPid() {
+        return store.getInt("painting", 0);
+    }
+
+    void setPaintingPid(int pid) {
+        store.edit().putInt("painting", pid).commit();
+    }
+
+    /** Android ended the app for memory while it was at work. */
+    boolean shortOfMemory() {
+        return store.getBoolean("shortOfMemory", false);
+    }
+
+    void setShortOfMemory(boolean yes) {
+        store.edit().putBoolean("shortOfMemory", yes).commit();
+    }
+
+    /** A new version may need less: what was learnt about the phone is learnt again. */
+    void forgetPhone() {
+        store.edit().remove("pace").remove("shortOfMemory").apply();
+    }
+
+    // ---- camera photos that could not be done: said on the screen as well ----
+
+    String cameraProblem() {
+        return store.getString("cameraProblem", "");
+    }
+
+    void setCameraProblem(String words) {
+        if (!words.equals(cameraProblem())) {
+            store.edit().putString("cameraProblem", words).commit();
+        }
+    }
+
+    int missed() {
+        return store.getInt("missed", 0);
+    }
+
+    void addMissed() {
+        store.edit().putInt("missed", missed() + 1).commit();
+    }
+
+    void clearMissed() {
+        store.edit().remove("missed").commit();
+    }
+
     // ---- messages ----
 
     boolean askedForNotifications() {
@@ -162,6 +220,9 @@ final class Prefs {
                 JSONObject entry = new JSONObject();
                 entry.put("uri", made.uri);
                 entry.put("created", made.created);
+                if (made.light) {
+                    entry.put("light", true);
+                }
                 next.put(entry);
                 JSONArray old = new JSONArray(store.getString("history", "[]"));
                 for (int i = 0; i < old.length() && next.length() < HISTORY_SIZE; i++) {
@@ -181,7 +242,8 @@ final class Prefs {
             JSONArray array = new JSONArray(store.getString("history", "[]"));
             for (int i = 0; i < array.length(); i++) {
                 JSONObject entry = array.getJSONObject(i);
-                list.add(new Made(entry.optString("uri", ""), entry.optLong("created", 0)));
+                list.add(new Made(entry.optString("uri", ""), entry.optLong("created", 0),
+                        entry.optBoolean("light", false)));
             }
         } catch (JSONException ignored) {
             // Show what could be read.
@@ -193,10 +255,16 @@ final class Prefs {
     static final class Made {
         final String uri;
         final long created;
+        final boolean light; // got fewer looks than usual: protected less well
 
         Made(String uri, long created) {
+            this(uri, created, false);
+        }
+
+        Made(String uri, long created, boolean light) {
             this.uri = uri;
             this.created = created;
+            this.light = light;
         }
     }
 }

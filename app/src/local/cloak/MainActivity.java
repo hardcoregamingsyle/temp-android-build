@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
             leaveLaptop();
         }
         setContentView(R.layout.activity_main);
+        Painter.lookBack(this);
         if (Painter.little(this)) {
             findViewById(R.id.little).setVisibility(View.VISIBLE);
         }
@@ -119,6 +120,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         WorkService.setListener(null);
+        if (!isChangingConfigurations()) {
+            prefs.clearMissed(); // it was on the screen
+        }
         super.onStop();
     }
 
@@ -291,6 +295,15 @@ public class MainActivity extends Activity {
             status.append(status.length() > 0 ? "\n" : "")
                     .append("New photos are no longer protected: Cloak may not see them. Turn the switch on again.");
         }
+        // Said here too: the message about it may not have been allowed to appear.
+        if (NewPhotos.on(this) && prefs.cameraProblem().length() > 0) {
+            status.append(status.length() > 0 ? "\n" : "").append("New photos wait: ").append(prefs.cameraProblem());
+        }
+        if (prefs.missed() > 0) {
+            status.append(status.length() > 0 ? "\n" : "")
+                    .append(prefs.missed() == 1 ? "1 new photo" : prefs.missed() + " new photos")
+                    .append(" could not be protected. Pick them above to try again.");
+        }
         TextView line = findViewById(R.id.status);
         line.setText(status);
         line.setVisibility(status.length() == 0 ? View.GONE : View.VISIBLE);
@@ -328,7 +341,8 @@ public class MainActivity extends Activity {
     private View row(final Prefs.Made one, LinearLayout list) {
         View view = getLayoutInflater().inflate(R.layout.item_photo, list, false);
         final Uri uri = Uri.parse(one.uri);
-        ((TextView) view.findViewById(R.id.title)).setText(Words.when(one.created));
+        ((TextView) view.findViewById(R.id.title)).setText(one.light
+                ? Words.when(one.created) + ", protected less (slow phone)" : Words.when(one.created));
         view.findViewById(R.id.look).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {

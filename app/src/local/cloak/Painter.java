@@ -1,8 +1,11 @@
 package local.cloak;
 
 import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.os.Build;
+import android.system.OsConstants;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -23,6 +26,11 @@ final class Painter {
     interface Progress {
         /** true = stop here; the photo stays as it was. */
         boolean stop(int done, int all);
+
+        /** How many looks this photo gets: `asked` by the chosen strength; `normal` are the usual ones. */
+        default int looks(int asked, int normal) {
+            return asked;
+        }
     }
 
     /** The work was stopped on purpose. */
@@ -68,12 +76,22 @@ final class Painter {
 
     private static void work(Context context, Bitmap picture, Strength strength,
             Progress progress) throws IOException {
-        if (spot == 0) {
-            wake(context);
+        lookBack(context);
+        // Should Android end the app for memory while this goes on, the next time knows.
+        Prefs prefs = new Prefs(context);
+        prefs.setPaintingPid(android.os.Process.myPid());
+        int said;
+        try {
+            if (spot == 0) {
+                wake(context);
+            }
+            int looks = progress.looks(strength.looks(recipe), Strength.NORMAL.looks(recipe));
+            // What the looks see is another secret in every photo. The number is never kept.
+            said = paint(spot, picture, recipe + ";looks=" + looks, strength.more,
+                    CHANCE.nextLong(), progress);
+        } finally {
+            prefs.setPaintingPid(0);
         }
-        // What the looks see is another secret in every photo. The number is never kept.
-        int said = paint(spot, picture, recipe + ";looks=" + strength.looks(recipe), strength.more,
-                CHANCE.nextLong(), progress);
         if (said == STOPPED) {
             throw new Stopped();
         }
@@ -151,6 +169,26 @@ final class Painter {
         spot = next;
     }
 
+    /** Did Android end Cloak for memory while it was at work? Then this phone is a little one after all. */
+    static void lookBack(Context context) {
+        Prefs prefs = new Prefs(context);
+        int pid = prefs.paintingPid();
+        if (pid == 0 || pid == android.os.Process.myPid()) {
+            return;
+        }
+        prefs.setPaintingPid(0);
+        if (Build.VERSION.SDK_INT < 30) {
+            return; // older phones do not say why an app was ended
+        }
+        List<ApplicationExitInfo> ends = context.getSystemService(ActivityManager.class)
+                .getHistoricalProcessExitReasons(null, pid, 1);
+        if (!ends.isEmpty() && (ends.get(0).getReason() == ApplicationExitInfo.REASON_LOW_MEMORY
+                || ends.get(0).getReason() == ApplicationExitInfo.REASON_SIGNALED
+                && ends.get(0).getStatus() == OsConstants.SIGKILL)) {
+            prefs.setShortOfMemory(true);
+        }
+    }
+
     /** A phone that cannot give one app much memory. */
     static boolean little(Context context) {
         if (!android.os.Process.is64Bit()) {
@@ -158,7 +196,7 @@ final class Painter {
         }
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
-        return memory.totalMem < SMALL;
+        return memory.totalMem < SMALL || new Prefs(context).shortOfMemory();
     }
 
     private static PlainException tooLittleMemory() {
