@@ -67,15 +67,19 @@ def on_the_phone(net, rgb, more, longest, seed):
     scale = longest / max(h, w)
     big = np.asarray(Image.fromarray(rgb).resize((round(w * scale), round(h * scale)), Image.LANCZOS)) if scale > 1 else rgb
     done, both = net.paint(big, more, seed) if hasattr(net, "met") else painter.paint(net, big, more, seed), []
-    for picture in (big, done):
-        data = io.BytesIO()
-        Image.fromarray(picture).save(data, "JPEG", quality=95, subsampling=2)
-        both.append(np.array(Image.open(data).convert("RGB").resize((w, h), Image.BICUBIC)))
+    for picture, saved in ((big, False), (done, getattr(net, "saved", False))):
+        if not saved:  # (a copy made elsewhere is the saved file already: saving it once more would wear the noise down)
+            data = io.BytesIO()
+            Image.fromarray(picture).save(data, "JPEG", quality=95, subsampling=2)
+            picture = np.asarray(Image.open(data).convert("RGB"))
+        both.append(np.array(Image.fromarray(picture).resize((w, h), Image.BICUBIC)))
     return (*both, float(10 * np.log10(255.0**2 / np.square(done.astype(np.float32) - big).mean())))
 
 
 class Given:
     """A protected copy that was made elsewhere."""
+
+    saved = True  # it was saved where it was made
 
     def __init__(self, words):
         self.file, ais = (w.split("=", 1)[1] for w in words.split(";"))

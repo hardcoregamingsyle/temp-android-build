@@ -80,7 +80,9 @@ jobs:
         run: |
           adb emu kill || true
           AIS=$(unzip -p apk/cloak.apk assets/looks/recipe.txt | tr ';' '\n' | sed -n 's/^ais=//p')
-          cd engine && python -u tests/painter_exam.py ../exam ../out "painters=phone:given=../seen/phone;ais=$AIS" skip=${{ matrix.skip }} "photos=$PHOTOS" travels=nothing,app_upload threads=4
+          bash ci/spot_lib.sh
+          mkdir -p looks && unzip -q -j apk/cloak.apk 'assets/looks/*.onnx' -d looks
+          cd engine && python -u tests/painter_exam.py ../exam ../out "painters=phone:given=../seen/phone;ais=$AIS,here:c=../libspot.so;in=../looks;$(unzip -p ../apk/cloak.apk assets/looks/recipe.txt)" skip=${{ matrix.skip }} "photos=$PHOTOS" travels=nothing,app_upload threads=4
         env:
           PHOTOS: ${{ inputs.photos }}
           PYTHONWARNINGS: ignore

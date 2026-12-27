@@ -79,6 +79,11 @@ jobs:
           cd engine && python -u tests/painter_masks.py ../exam threads=4
         env:
           PYTHONWARNINGS: ignore
+      - name: The same engine built for this processor outside the app, to compare with
+        run: |
+          command -v clang > /dev/null || sudo apt-get install -y -q clang > /dev/null
+          SANE=-Wno-error bash ci/spot_lib.sh
+          mkdir -p looks && unzip -q -j apk/cloak-arm.apk 'assets/looks/*.onnx' -d looks
       - name: Android on the machine's own ARM processor
         run: bash ci/redroid.sh
       - name: The app protects them
@@ -90,7 +95,7 @@ jobs:
           docker stop phone > /dev/null # the judges get the whole machine
           AIS=$(unzip -p apk/cloak-arm.apk assets/looks/recipe.txt | tr ';' '\n' | sed -n 's/^ais=//p')
           # without Google's two finders: there is no runtime of theirs for this processor
-          cd engine && python -u tests/painter_exam.py ../exam ../out "painters=phone:given=../seen/phone;ais=$AIS" skip=20 photos=12 \
+          cd engine && python -u tests/painter_exam.py ../exam ../out "painters=phone:given=../seen/phone;ais=$AIS,here:c=../libspot.so;in=../looks;$(unzip -p ../apk/cloak-arm.apk assets/looks/recipe.txt)" skip=20 photos=12 \
             travels=nothing,app_upload finders=u2netp,isnet,modnet,silueta,u2net_human,birefnet threads=4
         env:
           PYTHONWARNINGS: ignore
