@@ -286,8 +286,11 @@ public final class WorkService extends Service {
             Notices.show(this, Notices.WORKING,
                     Notices.working(this, over, all, steps(), left()));
         } else {
-            if (failed == 0 && made.size() < all) {
-                problem = "Stopped. " + Words.photos(all - made.size()) + " not protected.";
+            // What was neither made nor failed was left undone by a Stop: said too, beside any failures.
+            int undone = all - made.size() - failed;
+            if (undone > 0) {
+                String stop = "Stopped. " + Words.photos(undone) + " not protected.";
+                problem = failed == 0 ? stop : problem + " " + stop;
             }
             HAND.execute(new Runnable() {
                 @Override

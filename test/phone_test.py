@@ -387,6 +387,11 @@ def say_screen():
     print("   on the screen:", [(n.text or n.desc, n.box) for n in screen() if n.text or n.desc][:50], flush=True)
 
 
+def in_front():
+    """The screen on top, as the phone itself names it."""
+    return sh("dumpsys activity activities | grep -iE 'ResumedActivity|mFocusedApp'", check=False)
+
+
 def share_from_files(names):
     """Share -> Cloak out of the phone's own file app, as a person does it: only these photos are handed over."""
     sh("am start -W -a android.intent.action.VIEW_DOWNLOADS", check=False)
@@ -402,6 +407,9 @@ def share_from_files(names):
     wait("^share$", seconds=20).tap()
     time.sleep(3)
     shot("share_screen")
+    if PKG + "/" in in_front():  # the app is the only one here that takes them: Android opens it without asking
+        print("   (only this app takes them on this phone: Android opened it without asking)", flush=True)
+        return
     end = time.time() + 40
     while look("^Cloak$") is None and time.time() < end:
         sh("input swipe 500 1900 500 900 300")  # the app may be further down
@@ -529,9 +537,13 @@ def odd_photos(api, folder):
         before = gallery()
         choose(["photo.heic"], api)
         new = arrived(before, 1, EACH)
-        check("a HEIC photo comes back as a JPEG", len(new) == 1 and Image.open(pull(new[0])).size == (3000, 2000), new)
-        if new:
-            check_photo("photo.heic", new[0], own_colours=True)
+        if not new and "videoFrame is a nullptr" in adb("logcat", "-d", "-s", "HeifDecoderImpl", check=False):
+            # (the phone's own decoder gives no picture at all, as on the ARM container, whose gallery fails on the file too)
+            check("a HEIC photo that this phone itself cannot open is said so", wait("Could not read that photo", seconds=40, scrolling=True))
+        else:
+            check("a HEIC photo comes back as a JPEG", len(new) == 1 and Image.open(pull(new[0])).size == (3000, 2000), new)
+            if new:
+                check_photo("photo.heic", new[0], own_colours=True)
     except ImportError:
         print("   (HEIC not tried: this machine cannot write it)")
     make_photo("huge.jpg", 8000, 6000, 31)
@@ -794,11 +806,18 @@ def digest(path):
 
 
 def after_restart(api):
-    adb("reboot", check=False)
-    time.sleep(10)
-    adb("wait-for-device", timeout=240)
+    again = os.environ.get("RESTART", "")  # a phone in a container stops for good on "reboot": it is started again from outside
+    if again:
+        subprocess.run(again.split(), check=True, timeout=240, capture_output=True)
+    else:
+        adb("reboot", check=False)
+        time.sleep(10)
+        adb("wait-for-device", timeout=240)
     end = time.time() + 300
     while sh("getprop sys.boot_completed", check=False).strip() != "1" and time.time() < end:
+        if again:  # the connection does not outlive the restart
+            adb("disconnect", os.environ["ANDROID_SERIAL"], check=False)
+            adb("connect", os.environ["ANDROID_SERIAL"], check=False)
         time.sleep(3)
     time.sleep(40)  # the phone tells its apps one after the other
     sh("input keyevent 82; wm dismiss-keyguard", check=False)
@@ -827,14 +846,17 @@ def buttons(api):
     wait("^Share the protected photo$", seconds=30, scrolling=True).tap()
     time.sleep(3)
     shot("share")
-    top = sh("dumpsys activity activities | grep -iE 'ResumedActivity|mFocusedApp'", check=False)
-    check("its share button opens the phone's share screen", re.search(r"chooser|resolver|sharesheet", top, re.I), top.strip()[:150])
+    top = in_front()
+    takers = set(re.findall(r"^\s*([\w.]+)/[\w.$]+\s*$", sh("cmd package query-activities --brief -a android.intent.action.SEND -t image/jpeg", check=False), re.M)) - {PKG}
+    # (with only one other app that takes a photo, as Android's printing on a bare test phone, Android opens that one without asking)
+    direct = len(takers) == 1 and next(iter(takers)) + "/" in top
+    check("its share button opens the phone's share screen", re.search(r"chooser|resolver|sharesheet", top, re.I) or direct, top.strip()[:150])
     sh("input keyevent 4")
     open_app()
     wait("^Look$", scrolling=True).tap()
     time.sleep(4)
     shot("look")
-    top = sh("dumpsys activity activities | grep -iE 'ResumedActivity|mFocusedApp'", check=False)
+    top = in_front()
     check("Look opens the photo in the gallery", PKG not in top.splitlines()[0] or look("open your gallery"), top.strip()[:150])
     sh("input keyevent 4")
     sh("cmd uimode night yes", check=False)

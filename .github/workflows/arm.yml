@@ -3,6 +3,10 @@ name: arm
 # The virtual phones of apk.yml have a PC processor and are given the file that also holds the PC part.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "suite, exam, or both"
+        default: both
 
 permissions:
   contents: read
@@ -11,6 +15,7 @@ permissions:
 jobs:
   suite:
     name: use the app like a person would
+    if: inputs.only != 'exam'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     steps:
@@ -38,9 +43,10 @@ jobs:
         run: python test/phone_test.py apk/cloak-arm.apk seen
         env:
           PYTHONWARNINGS: ignore
+          RESTART: docker restart phone
       - name: What the phone noted, if something went wrong
         if: failure()
-        run: adb logcat -d -v time | grep -iE 'cloak|onnx|libspot|lowmemory|lmkd|FATAL|Killing' | tail -n 80 || true
+        run: timeout 60 adb logcat -d -v time | grep -iE 'cloak|onnx|libspot|lowmemory|lmkd|FATAL|Killing' | tail -n 80 || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -53,6 +59,7 @@ jobs:
 
   exam:
     name: ask the AIs about the ARM copies
+    if: inputs.only != 'suite'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     steps:
