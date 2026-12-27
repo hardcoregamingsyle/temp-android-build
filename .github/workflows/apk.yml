@@ -10,13 +10,16 @@ on:
       signed:
         description: '1: test the files signed on the laptop (their signatures in signed/, of the build in signed/from_run), and the update from signed/before.apk'
         default: ''
+      build_only:
+        description: '1: only build the app, beside a test run that goes on (for a change of words alone, say)'
+        default: ''
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: apk
+  group: apk${{ inputs.build_only == '1' && '-build' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -77,7 +80,7 @@ jobs:
 
   phone:
     needs: build
-    if: ${{ !cancelled() && (needs.build.result == 'success' || (inputs.signed == '1' && needs.build.result == 'skipped')) }} # (with always() a run could not be cancelled)
+    if: ${{ !cancelled() && inputs.build_only != '1' && (needs.build.result == 'success' || (inputs.signed == '1' && needs.build.result == 'skipped')) }} # (with always() a run could not be cancelled)
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
