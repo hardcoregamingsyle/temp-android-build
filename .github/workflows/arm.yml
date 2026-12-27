@@ -7,6 +7,9 @@ on:
       only:
         description: "suite, exam, or both"
         default: both
+      quick:
+        description: "1: the suite takes only a short look (install, first screen, one photo)"
+        default: ""
 
 permissions:
   contents: read
@@ -44,6 +47,7 @@ jobs:
         env:
           PYTHONWARNINGS: ignore
           RESTART: docker restart phone
+          QUICK: ${{ inputs.quick }}
       - name: What the phone noted, if something went wrong
         if: failure()
         run: timeout 60 adb logcat -d -v time | grep -iE 'cloak|onnx|libspot|lowmemory|lmkd|FATAL|Killing' | tail -n 80 || true
