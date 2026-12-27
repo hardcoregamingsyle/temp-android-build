@@ -644,9 +644,13 @@ def covered(api, folder):
     check("the one that could be done was", len(new) == 1, new)
     check("a photo that failed while the picker lay over the app is said in a message", "could not be protected" in note, note)
     # Picking on from there: the failure nobody has seen on the screen is counted on with the next ones.
-    picker_spots(1)[0].tap()  # the newest: the broken one again
+    # The two newest: the broken one and, as the picker may show it by now or not, the new copy or the good one.
+    before = gallery()
+    for n in picker_spots(2):
+        n.tap()
     wait(r"^(add|done|select)\b", seconds=20).tap()
-    check("and picking on from there does not wipe it", wait("2 photos could not be protected", seconds=60, scrolling=True))
+    check("and picking on from there does not wipe it", wait("2 photos could not be protected", seconds=EACH, scrolling=True))
+    arrived(before, 1, EACH)  # (nothing of this is to be at work when the next part counts)
 
 
 def a_person(api, folder):

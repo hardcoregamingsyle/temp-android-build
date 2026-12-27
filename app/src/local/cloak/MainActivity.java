@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     private boolean lostSight; // new photos were to be protected, but Cloak may not see them any more
     private int missedShown; // new photos that could not be protected, as the screen says it now
     private boolean shortSeen; // that the phone stopped picked photos is on the screen
+    private boolean resumed; // the screen is before the person, with nothing over it
 
     private final Runnable redraw = new Runnable() {
         @Override
@@ -120,12 +121,15 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         WorkService.tellLost(this); // here: after what the photo picker brought back was taken
+        resumed = true;
         WorkService.inFront(true);
+        render();
     }
 
     @Override
     protected void onPause() {
-        WorkService.inFront(false); // also when the photo picker lies over the screen
+        resumed = false; // also when the photo picker lies over the screen
+        WorkService.inFront(false);
         super.onPause();
     }
 
@@ -329,18 +333,23 @@ public class MainActivity extends Activity {
                     .append(" Cloak tries again by itself.");
         }
         int stoppedShort = prefs.stoppedShort();
-        shortSeen = stoppedShort > 0 && !busy; // said here, or by the service's own words
-        if (shortSeen && WorkService.problem().length() == 0) {
+        boolean sayShort = stoppedShort > 0 && !busy;
+        // (the service's own words say it too, while the app has lived since)
+        if (sayShort && !WorkService.problem().contains("after a few hours")) {
             status.append(status.length() > 0 ? "\n" : "")
                     .append("The phone stopped the work after a few hours. ")
                     .append(Words.photos(stoppedShort)).append(stoppedShort == 1 ? " was" : " were")
                     .append(" not protected. Pick ").append(stoppedShort == 1 ? "it" : "them").append(" again.");
         }
-        missedShown = prefs.missed();
-        if (missedShown > 0) {
+        int missed = prefs.missed();
+        if (missed > 0) {
             status.append(status.length() > 0 ? "\n" : "")
-                    .append(missedShown == 1 ? "1 new photo could not be protected. Pick it above to try again."
-                            : missedShown + " new photos could not be protected. Pick them above to try again.");
+                    .append(missed == 1 ? "1 new photo could not be protected. Pick it above to try again."
+                            : missed + " new photos could not be protected. Pick them above to try again.");
+        }
+        if (resumed) { // what is drawn behind the photo picker has not been read
+            shortSeen = sayShort;
+            missedShown = missed;
         }
         TextView line = findViewById(R.id.status);
         line.setText(status);

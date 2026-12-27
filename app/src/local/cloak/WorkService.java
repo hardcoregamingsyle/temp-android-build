@@ -326,7 +326,7 @@ public final class WorkService extends Service {
             stopForeground(STOP_FOREGROUND_REMOVE);
             Notices.clear(this, Notices.WORKING);
             stopSelf(latest);
-            unseen = !inFront && failed > 0;
+            unseen = !inFront && failed > carried; // (the carried ones were on the screen since)
             if (!inFront && !told) { // left, or under the photo picker: said in a message as well
                 Notices.ready(this, made.size(), failed - carried, why());
             }
