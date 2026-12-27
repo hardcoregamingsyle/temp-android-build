@@ -1,0 +1,45 @@
+name: heic
+# Why can Android on the ARM machine not give the app a HEIC photo? test/heic_probe.py tries one and prints the phone's log.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    name: try a HEIC photo
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The file that is handed over
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          run="$(tr -dc '0-9' < signed/from_run)"
+          gh run download "$run" --repo "$REPO" --name apk --dir apk
+          python3 -I ci/put_signature.py apk/aligned-arm.apk signed/cloak-arm.sig apk/cloak-arm.apk
+          echo "8bbf849a16e2248f6f3cd347b238aa24a7e9f3f9735c893796e5ce59f8be2552  apk/cloak-arm.apk" | sha256sum -c
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: |
+          pip install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet numpy==2.4.6 pillow==13.0.0 opencv-python-headless==5.1.0.95 pillow-heif==1.9.0
+      - name: Android on the machine's own ARM processor
+        run: bash ci/redroid.sh
+      - name: Try a HEIC photo
+        run: python test/heic_probe.py apk/cloak-arm.apk seen
+        env:
+          PYTHONWARNINGS: ignore
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: heic-probe
+          path: seen/*.png
+          retention-days: 2
