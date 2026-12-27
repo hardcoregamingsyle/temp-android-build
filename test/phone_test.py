@@ -855,6 +855,8 @@ def after_restart(api):
         time.sleep(3)
     time.sleep(40)  # the phone tells its apps one after the other
     sh("input keyevent 82; wm dismiss-keyguard", check=False)
+    print("   the battery after the restart:", " ".join(sh("dumpsys battery", check=False).split())[:300], flush=True)
+    charger(True)  # (what this test had set is gone with the restart; a phone in a container has no charger of its own)
     before = gallery()
     make_photo("cam_5.jpg", 2800, 2100, 55)
     put_on_phone("cam_5.jpg", "DCIM/Camera")
@@ -882,8 +884,9 @@ def buttons(api):
     shot("share")
     top = in_front()
     takers = set(re.findall(r"^\s*([\w.]+)/[\w.$]+\s*$", sh("cmd package query-activities --brief -a android.intent.action.SEND -t image/jpeg", check=False), re.M)) - {PKG}
-    # (with only one other app that takes a photo, as Android's printing on a bare test phone, Android opens that one without asking)
-    direct = len(takers) == 1 and next(iter(takers)) + "/" in top
+    # (with only one other app that takes a photo, as Android's printing on a bare test phone, Android opens that one without
+    # asking; printing then hands on to a screen of another package)
+    direct = len(takers) == 1 and PKG not in top
     check("its share button opens the phone's share screen", re.search(r"chooser|resolver|sharesheet", top, re.I) or direct, top.strip()[:150])
     sh("input keyevent 4")
     open_app()
