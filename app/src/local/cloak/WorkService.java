@@ -34,8 +34,12 @@ public final class WorkService extends Service {
     private static float part; // how much of the photo in hand is done
     private static float begunAt; // how many photos were done when the clock was started
     private static long clock; // 0 = not running: getting ready takes no share of a photo
-    private static String problem = "";
+    private static String problem = ""; // why the last photo that failed did
+    private static int undone; // left undone by a Stop, counted when all have had their turn
     private static boolean told; // the message at the end was shown already
+    private static boolean inFront; // the screen is before the person, with nothing over it
+    private static boolean unseen; // photos failed while it was not, and it has not been since
+    private static int carried; // of `failed`: from the photos before, so in a message already
     private static PowerManager.WakeLock awake; // else the phone dozes off in the middle of a photo
     private static final List<Uri> made = new ArrayList<Uri>();
     private static volatile Runnable listener;
@@ -49,6 +53,14 @@ public final class WorkService extends Service {
 
     static void setListener(Runnable next) {
         listener = next;
+    }
+
+    /** The screen came before the person, or something came over it. Main thread. */
+    static void inFront(boolean now) {
+        inFront = now;
+        if (now && !busy()) {
+            unseen = false; // seen now
+        }
     }
 
     /** Is the app on the screen? (Then the phone gives it its quick cores.) */
@@ -85,7 +97,16 @@ public final class WorkService extends Service {
 
     /** What went wrong, or nothing. */
     static String problem() {
-        return failed == 0 ? problem : Words.notDone(failed) + ". " + problem;
+        return failed == 0 ? why() : Words.notDone(failed) + ". " + why();
+    }
+
+    /** Why photos failed, and how many a Stop left undone. */
+    private static String why() {
+        if (undone <= 0) {
+            return problem;
+        }
+        String stop = "Stopped. " + Words.photos(undone) + " not protected.";
+        return failed == 0 ? stop : problem + " " + stop;
     }
 
     /** The copies made so far of the photos picked last. */
@@ -123,14 +144,20 @@ public final class WorkService extends Service {
             return;
         }
         if (!busy()) {
-            all = 0;
-            over = 0;
-            failed = 0;
+            // A failure nobody has seen yet is not wiped: these are then counted on with the last ones.
+            if (!unseen) {
+                all = 0;
+                over = 0;
+                failed = 0;
+                undone = 0;
+                problem = "";
+                made.clear();
+            }
+            unseen = false;
+            carried = failed;
             part = 0;
             clock = 0;
-            problem = "";
             told = false;
-            made.clear();
             tellLost(context);
         }
         Intent intent = new Intent(context, WorkService.class);
@@ -277,6 +304,8 @@ public final class WorkService extends Service {
         part = 0;
         if (copy != null) {
             made.add(copy);
+        } else if (clock != 0) {
+            begunAt++; // skipped or failed: not counted as time spent, or the time left comes out too low
         }
         if (trouble != null) {
             failed++;
@@ -287,11 +316,7 @@ public final class WorkService extends Service {
                     Notices.working(this, over, all, steps(), left()));
         } else {
             // What was neither made nor failed was left undone by a Stop: said too, beside any failures.
-            int undone = all - made.size() - failed;
-            if (undone > 0) {
-                String stop = "Stopped. " + Words.photos(undone) + " not protected.";
-                problem = failed == 0 ? stop : problem + " " + stop;
-            }
+            undone = all - made.size() - failed;
             HAND.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -301,8 +326,9 @@ public final class WorkService extends Service {
             stopForeground(STOP_FOREGROUND_REMOVE);
             Notices.clear(this, Notices.WORKING);
             stopSelf(latest);
-            if (listener == null && !told) {
-                Notices.ready(this, made.size(), failed, problem);
+            unseen = !inFront && failed > 0;
+            if (!inFront && !told) { // left, or under the photo picker: said in a message as well
+                Notices.ready(this, made.size(), failed - carried, why());
             }
             if (awake != null) {
                 awake.release();
@@ -317,6 +343,7 @@ public final class WorkService extends Service {
         if (busy()) {
             stopped = batch;
             failed = all - made.size();
+            undone = 0; // counted with the failed
             problem = "The phone stopped this work after a few hours. Open Cloak and pick the rest again.";
             Painter.Progress now = painting;
             if (now != null) {
@@ -326,7 +353,7 @@ public final class WorkService extends Service {
             Prefs prefs = new Prefs(this);
             prefs.setOwed(0); // they are told here
             prefs.setStoppedShort(failed); // and on the screen, should the app be gone by then
-            Notices.ready(this, made.size(), failed, problem);
+            Notices.ready(this, made.size(), failed - carried, problem);
             changed();
         }
         stopSelf();

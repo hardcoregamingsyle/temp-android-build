@@ -619,6 +619,36 @@ def enough(api, folder):
     check("so does the one in the message", button is not None and done < 2 and "Protecting your photos" not in notices(), (done, notices()))
 
 
+def covered(api, folder):
+    """The work ends while the photo picker lies over the app (Android 13 on): a photo that failed is still said."""
+    # Before 13 the picker is a screen of its own, and the app counts as left, as with any other app in front.
+    # With very few looks the photos are done before the picker is up.
+    if api < 33 or int(RECIPE["looks"]) < 24:
+        return
+    make_photo("cov_1.jpg", 1600, 1200, 90)
+    (WORK / "cov_broken.jpg").write_bytes((WORK / "cov_1.jpg").read_bytes()[:3000])
+    put_on_phone("cov_1.jpg", folder)
+    time.sleep(2)  # the broken one is to be the newest
+    put_on_phone("cov_broken.jpg", folder)
+    open_app()
+    clear_notices()
+    before = gallery()
+    choose(["cov_1.jpg", "cov_broken.jpg"], api)  # the two newest
+    scroll(False)
+    wait(id="pick", scrolling=True).tap()  # the picker, over the app
+    time.sleep(3)
+    new = arrived(before, 1, EACH)
+    time.sleep(5)
+    shot("covered")
+    note = notices()
+    check("the one that could be done was", len(new) == 1, new)
+    check("a photo that failed while the picker lay over the app is said in a message", "could not be protected" in note, note)
+    # Picking on from there: the failure nobody has seen on the screen is counted on with the next ones.
+    picker_spots(1)[0].tap()  # the newest: the broken one again
+    wait(r"^(add|done|select)\b", seconds=20).tap()
+    check("and picking on from there does not wipe it", wait("2 photos could not be protected", seconds=60, scrolling=True))
+
+
 def a_person(api, folder):
     """A real photo of somebody, protected on this phone: the AIs are asked about it afterwards (painter_exam.py, given=).
     It is made as large as there, and no picture is taken of the screen from here on: the photo stays on this machine."""
@@ -995,6 +1025,7 @@ def main():
     part(odd_photos, api, folder)
     part(strength, api, folder)
     part(enough, api, folder)
+    part(covered, api, folder)
     part(by_itself, api)
     part(bin_and_back, api)
     part(full_phone, api)

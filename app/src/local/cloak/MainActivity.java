@@ -111,6 +111,7 @@ public class MainActivity extends Activity {
         }
         WorkService.setListener(redraw);
         gone.clear();
+        small.clear(); // copies may have been deleted meanwhile: looked at again
         shown = "";
         render();
     }
@@ -119,20 +120,32 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         WorkService.tellLost(this); // here: after what the photo picker brought back was taken
+        WorkService.inFront(true);
+    }
+
+    @Override
+    protected void onPause() {
+        WorkService.inFront(false); // also when the photo picker lies over the screen
+        super.onPause();
     }
 
     @Override
     protected void onStop() {
         WorkService.setListener(null);
         if (!isChangingConfigurations()) {
-            prefs.forgetMissed(missedShown); // these were on the screen
-            missedShown = 0;
-            if (shortSeen) {
-                prefs.setStoppedShort(0);
-                shortSeen = false;
-            }
+            markRead();
         }
         super.onStop();
+    }
+
+    /** What the screen says now about photos not protected has been read: not to be said again. */
+    private void markRead() {
+        prefs.forgetMissed(missedShown);
+        missedShown = 0;
+        if (shortSeen) {
+            prefs.setStoppedShort(0);
+            shortSeen = false;
+        }
     }
 
     @Override
@@ -338,7 +351,12 @@ public class MainActivity extends Activity {
         findViewById(R.id.stop).setVisibility(
                 busy && !WorkService.stopping() ? View.VISIBLE : View.GONE);
 
-        int fresh = WorkService.made().size();
+        int fresh = 0;
+        for (Uri one : WorkService.made()) {
+            if (!gone.contains(one.toString())) {
+                fresh++;
+            }
+        }
         Button shareNew = findViewById(R.id.share_new);
         shareNew.setVisibility(busy || fresh == 0 ? View.GONE : View.VISIBLE);
         shareNew.setText("Share the " + (fresh == 1 ? "protected photo" : fresh + " protected photos"));
@@ -390,7 +408,9 @@ public class MainActivity extends Activity {
                 public void run() {
                     Bitmap loaded = null;
                     try {
-                        loaded = getContentResolver().loadThumbnail(uri, new Size(192, 192), null);
+                        if (NewPhotos.inGallery(MainActivity.this, uri)) { // not in the bin either
+                            loaded = getContentResolver().loadThumbnail(uri, new Size(192, 192), null);
+                        }
                     } catch (Exception ignored) {
                         // Deleted from the gallery, most likely.
                     }
@@ -424,8 +444,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void share(List<Uri> photos) {
+    private void share(List<Uri> asked) {
+        List<Uri> photos = new ArrayList<Uri>(); // without the copies thrown away since they were made
+        for (Uri photo : asked) {
+            if (NewPhotos.inGallery(this, photo)) {
+                photos.add(photo);
+            } else {
+                gone.add(photo.toString());
+            }
+        }
+        if (photos.size() < asked.size()) {
+            render(); // their rows go, and the count on the button
+        }
         if (photos.isEmpty()) {
+            if (!asked.isEmpty()) {
+                message(asked.size() == 1 ? "That copy is not in the gallery any more."
+                        : "Those copies are not in the gallery any more.");
+            }
             return;
         }
         Intent send = new Intent(photos.size() == 1 ? Intent.ACTION_SEND
@@ -491,6 +526,7 @@ public class MainActivity extends Activity {
     // ---- photos in ----
 
     private void pickPhotos() {
+        markRead(); // from Android 13 on the screen is only covered for this, not left
         if (Build.VERSION.SDK_INT >= 33) {
             Intent picker = new Intent(MediaStore.ACTION_PICK_IMAGES);
             picker.setType("image/*");

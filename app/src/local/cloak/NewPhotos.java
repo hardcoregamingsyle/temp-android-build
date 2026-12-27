@@ -244,6 +244,7 @@ public final class NewPhotos extends JobService {
                                         System.currentTimeMillis() / 1000,
                                         less[0].length() > 0 || !lowered ? less[0] : "Normal, not Strong"));
                                 prefs.clearTroubles();
+                                Notices.clear(app, Notices.WAITING); // and so does a message saying they wait
                                 if (prefs.cameraProblem().length() > 0) {
                                     tellScreen(prefs, ""); // it goes again: the screen says so at once
                                 }
@@ -336,6 +337,27 @@ public final class NewPhotos extends JobService {
             }
             try {
                 return row.moveToFirst();
+            } finally {
+                row.close();
+            }
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /** Still there, and not lying in the gallery's bin (Android 11 on has one). */
+    static boolean inGallery(Context app, Uri photo) {
+        if (Build.VERSION.SDK_INT < 30) {
+            return exists(app, photo);
+        }
+        try {
+            Cursor row = app.getContentResolver().query(photo,
+                    new String[] {MediaStore.MediaColumns.IS_TRASHED}, null, null, null);
+            if (row == null) {
+                return true;
+            }
+            try {
+                return row.moveToFirst() && row.getInt(0) == 0;
             } finally {
                 row.close();
             }
