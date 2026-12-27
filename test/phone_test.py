@@ -319,26 +319,72 @@ def choose(names, api):
         shot("picker_many")
         wait("^(open|select)$", seconds=20).tap()
         return
-    end = time.time() + 60
+    for attempt in (1, 2):
+        spots = picker_spots(len(names))
+        for n in spots:
+            n.tap()
+        end = time.time() + 10
+        add = look(r"^(add|done|select)\b")
+        while add is None and time.time() < end:
+            time.sleep(1)
+            add = look(r"^(add|done|select)\b")
+        chosen = how_many(add)
+        print(f"   the picker says {(add.text or add.desc) if add else 'nothing'}: {chosen} of {len(names)} chosen", flush=True)
+        if add and chosen in (None, len(names)):
+            break
+        say_screen()
+        if attempt == 2:
+            shot("picker_wrong")
+            raise RuntimeError(f"the picker did not take {len(names)} photos")
+        sh("input keyevent 4")  # out of the picker and in again
+        time.sleep(1)
+        open_app()
+        scroll(False)
+        wait(id="pick", scrolling=True).tap()
+        time.sleep(3)
+    shot("picker_many")
+    add.tap()
+
+
+def picker_spots(count):
+    """The first `count` photos in the picker, once nothing moves any more (its notes come late on a new phone)."""
+    end, before = time.time() + 60, None
     while time.time() < end:
+        note = look(r"^(dismiss|got it)$")
+        if note and PKG not in note.package:
+            note.tap()
+            before = None
+            continue
         found = [n for n in screen() if PKG not in n.package and min(n.size) > 150 and n.size[0] < 700
                  and (re.search(r"photo|media item|image", n.desc, re.I) or n.id.endswith("icon_thumbnail"))]
         spots = {}  # (some phones list a picture twice, itself and its frame: a second tap would take it out again)
         for n in sorted(found, key=lambda n: (n.box[1], n.box[0])):
             if all(abs(n.middle[0] - x) + abs(n.middle[1] - y) > 100 for x, y in spots):
                 spots[n.middle] = n
-        if len(spots) >= len(names):
-            for n in list(spots.values())[:len(names)]:
-                n.tap()
-            break
-        time.sleep(2)
-    else:
-        shot("picker_empty")
-        raise RuntimeError("no photo in the picker")
-    shot("picker_many")
-    add = wait(r"^(add|done|select)\b", seconds=20)
-    print("   the picker's button says:", add.text or add.desc, "for", len(names), "photos", flush=True)
-    add.tap()
+        if len(spots) >= count and sorted(spots) == before:
+            return list(spots.values())[:count]
+        before = sorted(spots)
+        time.sleep(1.5)
+    shot("picker_empty")
+    say_screen()
+    raise RuntimeError("no photo in the picker")
+
+
+def how_many(add):
+    """How many photos the picker says are chosen; None where it does not say."""
+    if add is None:
+        return 0
+    said = re.search(r"\((\d+)\)", add.text or add.desc)
+    if said:  # "Add (3)"
+        return int(said[1])
+    for n in screen():  # newer phones: the number stands by itself, on the button's line
+        if n.text.isdigit() and abs(n.middle[1] - add.middle[1]) < 80:
+            return int(n.text)
+    return None
+
+
+def say_screen():
+    print("   on the screen:", [(n.text or n.desc, n.box) for n in screen() if n.text or n.desc][:50], flush=True)
 
 
 def share_from_files(names):
