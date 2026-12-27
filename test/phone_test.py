@@ -113,6 +113,15 @@ def scroll(down=True):
     sh("input swipe 500 1500 500 700 300" if down else "input swipe 500 700 500 2100 200")
 
 
+def to_top():
+    """Up to the top of the first screen: below a long list of photos one swipe does not get there."""
+    for _ in range(20):
+        if look(id="pick"):
+            return
+        scroll(False)
+        time.sleep(0.5)
+
+
 def wait(pattern=None, seconds=45, id=None, scrolling=False):
     end, turn = time.time() + seconds, 0
     while True:
@@ -291,7 +300,7 @@ def check_nothing_hidden(saved):
 def choose(names, api):
     """Pick photos -> the phone's own picker -> the newest photos (or the ones with these names)."""
     open_app()
-    scroll(False)
+    to_top()
     wait(id="pick", scrolling=True).tap()
     time.sleep(3)
     shot("picker")
@@ -339,7 +348,7 @@ def choose(names, api):
         sh("input keyevent 4")  # out of the picker and in again
         time.sleep(1)
         open_app()
-        scroll(False)
+        to_top()
         wait(id="pick", scrolling=True).tap()
         time.sleep(3)
     shot("picker_many")
@@ -553,14 +562,14 @@ def odd_photos(api, folder):
     new = arrived(before, 1, EACH + 60)
     check("a 48-megapixel photo comes back at 4096", len(new) == 1 and Image.open(pull(new[0])).size == (4096, 3072), Image.open(pull(new[0])).size if new else "nothing")
     share_into_app(999999)
-    scroll(False)
+    to_top()
     check("a shared photo it may not read is explained", wait("Could not read that photo", seconds=40, scrolling=True))
     shot("cannot_read")
 
 
 def strength(api, folder):
     open_app()
-    scroll(False)
+    to_top()
     found, took = {}, {}
     try:
         for name, more in (("strong", 1.0), ("gentle", 0.7), ("normal", 1.0)):
@@ -574,7 +583,7 @@ def strength(api, folder):
             found[name], took[name] = noise_in("again.jpg", new[0], more) if new else (0, 0, 0), time.time() - began
     finally:  # what comes after counts on the normal strength
         open_app()
-        scroll(False)
+        to_top()
         wait(id="normal", scrolling=True).tap()
     said = {k: f"{100 * a:.0f} alike, {m:.1f} steps, {took[k]:.0f} s" for k, (a, m, _) in found.items()}
     check("gentle is softer, strong works longer", all(a > 0.5 for a, _, _ in found.values()) and found["gentle"][1] < 0.85 * found["normal"][1] and took["strong"] > 1.7 * took["normal"], said)
@@ -587,7 +596,7 @@ def enough(api, folder):
         put_on_phone(f"stop_{i}.jpg", folder)
     before = gallery()
     choose(["stop_1.jpg", "stop_2.jpg"], api)
-    scroll(False)
+    to_top()
     wait("^Stop$", seconds=40).tap()
     check("the Stop button leaves the rest undone and says so", wait(r"Stopped\. 2 photos not protected", seconds=40))
     shot("stopped")
@@ -634,7 +643,7 @@ def covered(api, folder):
     clear_notices()
     before = gallery()
     choose(["cov_1.jpg", "cov_broken.jpg"], api)  # the two newest
-    scroll(False)
+    to_top()
     wait(id="pick", scrolling=True).tap()  # the picker, over the app
     time.sleep(3)
     new = arrived(before, 1, EACH)
@@ -878,7 +887,7 @@ def buttons(api):
     share_into_app(number)
     new = arrived(before, 1, EACH)
     check("Share -> Cloak protects the photo", len(new) == 1, new)
-    scroll(False)
+    to_top()
     wait("^Share the protected photo$", seconds=30, scrolling=True).tap()
     time.sleep(3)
     shot("share")
@@ -899,7 +908,7 @@ def buttons(api):
     sh("cmd uimode night yes", check=False)
     time.sleep(3)
     open_app()
-    scroll(False)
+    to_top()
     wait(id="pick", scrolling=True)
     shot("dark")
     check("also on the dark page the clock can be read", *clock_can_be_read())
