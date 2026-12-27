@@ -13,13 +13,16 @@ on:
       build_only:
         description: '1: only build the app, beside a test run that goes on (for a change of words alone, say)'
         default: ''
+      queue:
+        description: 'a name: this run then waits in a queue of its own and does not cancel the one that goes on'
+        default: ''
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: apk${{ inputs.build_only == '1' && '-build' || '' }}
+  group: apk${{ inputs.build_only == '1' && '-build' || '' }}${{ inputs.queue }}
   cancel-in-progress: true
 
 jobs:
