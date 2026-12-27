@@ -45,6 +45,7 @@ public final class WorkService extends Service {
     private static int batch;
 
     private int latest;
+    private volatile Painter.Progress painting; // of the photo in hand
 
     static void setListener(Runnable next) {
         listener = next;
@@ -130,7 +131,6 @@ public final class WorkService extends Service {
             problem = "";
             told = false;
             made.clear();
-            new Prefs(context).setStoppedShort(0); // somebody picks again: that was seen
             tellLost(context);
         }
         Intent intent = new Intent(context, WorkService.class);
@@ -208,20 +208,22 @@ public final class WorkService extends Service {
         return START_NOT_STICKY;
     }
 
-    private void one(Context app, Uri photo, Strength strength, final int mine) {
+    private void one(Context app, Uri photo, Strength strength, final int batchOf) {
         Uri copy = null;
         String words = null;
         try {
-            if (mine > stopped) {
-                copy = Photos.protect(app, photo, strength, new Painter.Progress() {
+            if (batchOf > stopped) {
+                Painter.Progress progress = new Painter.Progress() {
                     @Override
                     public boolean stop(int done, int looks) {
                         if (looks > 0) {
                             tell((float) done / looks);
                         }
-                        return mine <= stopped;
+                        return batchOf <= stopped;
                     }
-                });
+                };
+                painting = progress;
+                copy = Photos.protect(app, photo, strength, progress);
                 new Prefs(app).addMade(new Prefs.Made(copy.toString(),
                         System.currentTimeMillis() / 1000));
             }
@@ -313,6 +315,10 @@ public final class WorkService extends Service {
             stopped = batch;
             failed = all - made.size();
             problem = "The phone stopped this work after a few hours. Open Cloak and pick the rest again.";
+            Painter.Progress now = painting;
+            if (now != null) {
+                Painter.letGo(this, now); // ending the app now would not be about memory
+            }
             told = true;
             Prefs prefs = new Prefs(this);
             prefs.setOwed(0); // they are told here

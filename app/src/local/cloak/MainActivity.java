@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
     private String shown = ""; // the list as it is on the screen
     private boolean lostSight; // new photos were to be protected, but Cloak may not see them any more
     private int missedShown; // new photos that could not be protected, as the screen says it now
+    private boolean shortSeen; // that the phone stopped picked photos is on the screen
 
     private final Runnable redraw = new Runnable() {
         @Override
@@ -126,8 +127,9 @@ public class MainActivity extends Activity {
         if (!isChangingConfigurations()) {
             prefs.forgetMissed(missedShown); // these were on the screen
             missedShown = 0;
-            if (prefs.stoppedShort() > 0) {
+            if (shortSeen) {
                 prefs.setStoppedShort(0);
+                shortSeen = false;
             }
         }
         super.onStop();
@@ -276,7 +278,8 @@ public class MainActivity extends Activity {
                         + (Build.VERSION.SDK_INT >= 34 ? "Photos and videos, and choose Always allow all."
                         : Build.VERSION.SDK_INT >= 33 ? "Photos and videos, and choose Allow."
                         : Build.VERSION.SDK_INT >= 30 ? "Files and media, and choose Allow."
-                        : "Storage, and turn it on."))
+                        : "Storage, and turn it on.")
+                        + " Then come back and turn the switch on again.")
                 .setPositiveButton("Settings", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -313,11 +316,12 @@ public class MainActivity extends Activity {
                     .append(" Cloak tries again by itself.");
         }
         int stoppedShort = prefs.stoppedShort();
-        if (stoppedShort > 0 && WorkService.problem().length() == 0) {
+        shortSeen = stoppedShort > 0 && !busy; // said here, or by the service's own words
+        if (shortSeen && WorkService.problem().length() == 0) {
             status.append(status.length() > 0 ? "\n" : "")
-                    .append("The phone stopped the work after a few hours, before ")
+                    .append("The phone stopped the work after a few hours. ")
                     .append(Words.photos(stoppedShort)).append(stoppedShort == 1 ? " was" : " were")
-                    .append(" protected. Pick ").append(stoppedShort == 1 ? "it" : "them").append(" again.");
+                    .append(" not protected. Pick ").append(stoppedShort == 1 ? "it" : "them").append(" again.");
         }
         missedShown = prefs.missed();
         if (missedShown > 0) {

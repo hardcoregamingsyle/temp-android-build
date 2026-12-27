@@ -96,7 +96,7 @@ final class Notices {
 
     /** New camera photos cannot be saved now. */
     static void waiting(Context context, String problem) {
-        String words = problem + " Cloak tries again by itself.";
+        String words = problem.replace(" and try again", "") + " Cloak tries again by itself.";
         show(context, WAITING, start(context, "ready")
                 .setContentTitle("New photos are not protected yet")
                 .setContentText(words)

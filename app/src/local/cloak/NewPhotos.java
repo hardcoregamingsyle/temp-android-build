@@ -244,7 +244,9 @@ public final class NewPhotos extends JobService {
                                         System.currentTimeMillis() / 1000,
                                         less[0].length() > 0 || !lowered ? less[0] : "Normal, not Strong"));
                                 prefs.clearTroubles();
-                                prefs.setCameraProblem("");
+                                if (prefs.cameraProblem().length() > 0) {
+                                    tellScreen(prefs, ""); // it goes again: the screen says so at once
+                                }
                                 fine = true;
                                 done++;
                             } catch (Painter.Stopped e) {
