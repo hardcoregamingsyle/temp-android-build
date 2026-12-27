@@ -6,7 +6,7 @@
     <string name="strength">How strong?</string>
     <string name="gentle">Gentle: hardest to see, protects least</string>
     <string name="normal">Normal</string>
-    <string name="strong">Strong: looks like Normal, protects best, takes four times as long</string>
+    <string name="strong">Strong: looks like Normal, protects only a little better, takes four times as long</string>
     <string name="truth">It often spoils sticker cut-outs of you, not always. In tests, about 4 in 10 still worked with AIs it had never seen, and some spoiled ones still showed much of you. Filters that clean up grain undo most of it. Instagram\'s and WhatsApp\'s own stickers were not tested. Anyone can still cut you out by hand. It does not stop deepfakes.</string>
     <string name="little">This phone has little memory, so Cloak leaves out one of its AIs here and protects less well.</string>
     <string name="short_of_memory">Android ended Cloak to free memory, so Cloak now leaves out one of its AIs here and protects less well, until the app is updated.</string>
