@@ -77,7 +77,7 @@ jobs:
 
   phone:
     needs: build
-    if: always() && (needs.build.result == 'success' || (inputs.signed == '1' && needs.build.result == 'skipped'))
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (inputs.signed == '1' && needs.build.result == 'skipped')) }} # (with always() a run could not be cancelled)
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
@@ -157,7 +157,7 @@ jobs:
         env:
           PYTHONWARNINGS: ignore
       - name: Do the AIs still find the person the app has protected on the virtual phone?
-        if: always() && env.PERSON != ''
+        if: ${{ !cancelled() && env.PERSON != '' }}
         run: |
           adb emu kill || true
           AIS=$(unzip -p apk/cloak.apk assets/looks/recipe.txt | tr ';' '\n' | sed -n 's/^ais=//p')
