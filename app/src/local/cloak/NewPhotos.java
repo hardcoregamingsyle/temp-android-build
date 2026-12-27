@@ -52,6 +52,7 @@ public final class NewPhotos extends JobService {
     private static volatile boolean working;
 
     private volatile boolean stop;
+    private volatile Painter.Progress mine; // of the round that is going on
 
     /** What the phone's owner has to allow for this. */
     static String permission() {
@@ -69,6 +70,7 @@ public final class NewPhotos extends JobService {
 
     static void turnOn(Context context) {
         Prefs prefs = new Prefs(context);
+        prefs.setCameraProblem("");
         prefs.setSeen(Collections.<Long>emptySet());
         prefs.setSince(System.currentTimeMillis() / 1000);
         schedule(context, watching(context));
@@ -76,6 +78,7 @@ public final class NewPhotos extends JobService {
 
     static void turnOff(Context context) {
         new Prefs(context).setSince(0);
+        new Prefs(context).setCameraProblem("");
         context.getSystemService(JobScheduler.class).cancel(JOB);
         Notices.clear(context, Notices.WAITING); // nothing is tried again any more
     }
@@ -154,6 +157,10 @@ public final class NewPhotos extends JobService {
     @Override
     public boolean onStopJob(JobParameters params) {
         stop = true; // at the next look; the photo it is working on is begun anew later
+        Painter.Progress now = mine;
+        if (now != null) {
+            Painter.letGo(this, now);
+        }
         return true; // go on later, should the app be gone before it can say so itself
     }
 
@@ -164,7 +171,7 @@ public final class NewPhotos extends JobService {
             final Prefs prefs = new Prefs(app);
             final long[] begunAt = {0}; // when the work on the photo in hand began, not the waiting for it
             final long[] timed = {0, 0}; // the first look timed: when, and how many were done then
-            final boolean[] light = {false}; // the photo in hand got fewer looks than usual
+            final String[] less = {""}; // what the photo in hand got less of
             Painter.Progress progress = new Painter.Progress() {
                 @Override
                 public int looks(int asked, int normal) {
@@ -172,24 +179,30 @@ public final class NewPhotos extends JobService {
                     long pace = prefs.pace(); // milliseconds a look takes here; 0 = not known yet
                     // (never under half of the usual: less would hardly protect)
                     int room = pace > 0 ? (int) Math.max(normal / 2, ROOM_FOR_LOOKS / pace) : asked;
-                    light[0] = Math.min(asked, room) < normal;
-                    return Math.min(asked, room);
+                    int got = Math.min(asked, room);
+                    less[0] = got < normal ? "protected less (slow phone)"
+                            : got < asked ? "less than Strong (slow phone)" : "";
+                    return got;
                 }
 
                 @Override
                 public boolean stop(int over, int looks) {
-                    long now = SystemClock.elapsedRealtime();
+                    long now = SystemClock.uptimeMillis(); // (a sleeping phone is not a slow one)
+                    boolean enough = stop || prefs.since() == 0 || !plugged(app);
                     if (looks == 0) { // another photo is in hand still
                         begunAt[0] = now;
+                    } else if (enough || WorkService.onScreen() || WorkService.busy()) {
+                        timed[0] = 0; // then it is not as quick as in the background: nothing to learn
                     } else if (timed[0] == 0) {
                         timed[0] = now;
                         timed[1] = over;
                     } else if (over - timed[1] >= 4) {
                         prefs.setPace((now - timed[0]) / (over - timed[1]));
                     }
-                    return stop || prefs.since() == 0 || !plugged(app);
+                    return enough;
                 }
             };
+            mine = progress;
             int done = 0;
             int failed = 0;
             boolean left = false;
@@ -216,25 +229,27 @@ public final class NewPhotos extends JobService {
                         int tries = prefs.addTry(id);
                         String words = "It took too long, or something went wrong. "
                                 + "Open Cloak and pick the photo there.";
-                        begunAt[0] = SystemClock.elapsedRealtime();
-                        light[0] = false;
+                        begunAt[0] = SystemClock.uptimeMillis();
+                        less[0] = "";
                         boolean fine = false;
                         if (tries <= MOST_TRIES) {
                             Strength strength = prefs.strength();
-                            if (tries > 1 && strength == Strength.STRONG) {
+                            boolean lowered = tries > 1 && strength == Strength.STRONG;
+                            if (lowered) {
                                 strength = Strength.NORMAL; // four times the work may never fit into a turn
                             }
                             try {
                                 Uri copy = Photos.protect(app, photo, strength, progress);
                                 prefs.addMade(new Prefs.Made(copy.toString(),
-                                        System.currentTimeMillis() / 1000, light[0]));
+                                        System.currentTimeMillis() / 1000,
+                                        less[0].length() > 0 || !lowered ? less[0] : "Normal, not Strong"));
                                 prefs.clearTroubles();
                                 prefs.setCameraProblem("");
                                 fine = true;
                                 done++;
                             } catch (Painter.Stopped e) {
                                 // Not the photo's fault, unless it had all the time there is.
-                                if (SystemClock.elapsedRealtime() - begunAt[0] < WHOLE_TURN) {
+                                if (SystemClock.uptimeMillis() - begunAt[0] < WHOLE_TURN) {
                                     prefs.forgetTries(id);
                                 }
                                 return CUT_SHORT;
@@ -243,18 +258,19 @@ public final class NewPhotos extends JobService {
                                 PlainException why = e instanceof PlainException ? (PlainException) e : null;
                                 if (why != null && why.full) {
                                     prefs.forgetTries(id); // not this photo's fault
-                                    prefs.setCameraProblem(words);
+                                    tellScreen(prefs, words);
                                     Notices.waiting(app, words);
                                     return NO_ROOM;
                                 }
                                 if (why != null && why.later) { // the phone, not the photo: wait
                                     if (prefs.addTrouble(id) < MOST_TROUBLES) {
                                         prefs.forgetTries(id);
-                                        prefs.setCameraProblem(words);
+                                        tellScreen(prefs, words);
                                         Notices.waiting(app, words);
                                         return NO_ROOM;
                                     }
                                     prefs.clearTroubles();
+                                    prefs.setCameraProblem(""); // it is given up: nothing waits for it
                                     tries = MOST_TRIES; // for hours now: say so, and go on to the others
                                 }
                             }
@@ -266,6 +282,7 @@ public final class NewPhotos extends JobService {
                             }
                             failed++;
                             prefs.addMissed();
+                            WorkService.changed(); // on the screen at once: the round may be long
                             Notices.ready(app, 0, 1, words); // at once: the phone may end the app any moment
                         }
                         seen.add(id);
@@ -274,6 +291,9 @@ public final class NewPhotos extends JobService {
                     }
                     if (!fresh) { // nothing came while it worked
                         Notices.clear(app, Notices.WAITING);
+                        if (prefs.cameraProblem().length() > 0) {
+                            tellScreen(prefs, ""); // nothing waits any more
+                        }
                         return left ? SOME_LEFT : ALL_DONE;
                     }
                 }
@@ -287,6 +307,11 @@ public final class NewPhotos extends JobService {
                 }
             }
         }
+    }
+
+    private static void tellScreen(Prefs prefs, String words) {
+        prefs.setCameraProblem(words);
+        WorkService.changed();
     }
 
     /** Photos that are no longer in the gallery, nor in its bin, are not worth remembering. */

@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private Prefs prefs;
     private String shown = ""; // the list as it is on the screen
     private boolean lostSight; // new photos were to be protected, but Cloak may not see them any more
+    private int missedShown; // new photos that could not be protected, as the screen says it now
 
     private final Runnable redraw = new Runnable() {
         @Override
@@ -79,7 +80,9 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
         Painter.lookBack(this);
         if (Painter.little(this)) {
-            findViewById(R.id.little).setVisibility(View.VISIBLE);
+            TextView little = findViewById(R.id.little);
+            little.setText(Painter.small(this) ? R.string.little : R.string.short_of_memory);
+            little.setVisibility(View.VISIBLE);
         }
         fitScreen(findViewById(R.id.root));
         buttons();
@@ -121,7 +124,11 @@ public class MainActivity extends Activity {
     protected void onStop() {
         WorkService.setListener(null);
         if (!isChangingConfigurations()) {
-            prefs.clearMissed(); // it was on the screen
+            prefs.forgetMissed(missedShown); // these were on the screen
+            missedShown = 0;
+            if (prefs.stoppedShort() > 0) {
+                prefs.setStoppedShort(0);
+            }
         }
         super.onStop();
     }
@@ -205,6 +212,7 @@ public class MainActivity extends Activity {
                 }
                 if (!on) {
                     NewPhotos.turnOff(MainActivity.this);
+                    render();
                 } else if (NewPhotos.allowed(MainActivity.this)) {
                     turnOn();
                 } else if (Build.VERSION.SDK_INT >= 34) {
@@ -264,8 +272,11 @@ public class MainActivity extends Activity {
         }
         ((Switch) findViewById(R.id.by_itself)).setChecked(false);
         new AlertDialog.Builder(this)
-                .setMessage("Cloak has to see your photos for this. "
-                        + "In the settings, open Permissions, then Photos, and choose Always allow all.")
+                .setMessage("Cloak has to see your photos for this. In the settings, open Permissions, then "
+                        + (Build.VERSION.SDK_INT >= 34 ? "Photos and videos, and choose Always allow all."
+                        : Build.VERSION.SDK_INT >= 33 ? "Photos and videos, and choose Allow."
+                        : Build.VERSION.SDK_INT >= 30 ? "Files and media, and choose Allow."
+                        : "Storage, and turn it on."))
                 .setPositiveButton("Settings", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -297,12 +308,22 @@ public class MainActivity extends Activity {
         }
         // Said here too: the message about it may not have been allowed to appear.
         if (NewPhotos.on(this) && prefs.cameraProblem().length() > 0) {
-            status.append(status.length() > 0 ? "\n" : "").append("New photos wait: ").append(prefs.cameraProblem());
+            status.append(status.length() > 0 ? "\n" : "").append("New photos wait. ")
+                    .append(prefs.cameraProblem().replace(" and try again", ""))
+                    .append(" Cloak tries again by itself.");
         }
-        if (prefs.missed() > 0) {
+        int stoppedShort = prefs.stoppedShort();
+        if (stoppedShort > 0 && WorkService.problem().length() == 0) {
             status.append(status.length() > 0 ? "\n" : "")
-                    .append(prefs.missed() == 1 ? "1 new photo" : prefs.missed() + " new photos")
-                    .append(" could not be protected. Pick them above to try again.");
+                    .append("The phone stopped the work after a few hours, before ")
+                    .append(Words.photos(stoppedShort)).append(stoppedShort == 1 ? " was" : " were")
+                    .append(" protected. Pick ").append(stoppedShort == 1 ? "it" : "them").append(" again.");
+        }
+        missedShown = prefs.missed();
+        if (missedShown > 0) {
+            status.append(status.length() > 0 ? "\n" : "")
+                    .append(missedShown == 1 ? "1 new photo could not be protected. Pick it above to try again."
+                            : missedShown + " new photos could not be protected. Pick them above to try again.");
         }
         TextView line = findViewById(R.id.status);
         line.setText(status);
@@ -341,8 +362,8 @@ public class MainActivity extends Activity {
     private View row(final Prefs.Made one, LinearLayout list) {
         View view = getLayoutInflater().inflate(R.layout.item_photo, list, false);
         final Uri uri = Uri.parse(one.uri);
-        ((TextView) view.findViewById(R.id.title)).setText(one.light
-                ? Words.when(one.created) + ", protected less (slow phone)" : Words.when(one.created));
+        ((TextView) view.findViewById(R.id.title)).setText(one.less.length() > 0
+                ? Words.when(one.created) + ", " + one.less : Words.when(one.created));
         view.findViewById(R.id.look).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {

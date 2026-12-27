@@ -38,7 +38,7 @@ public final class WorkService extends Service {
     private static boolean told; // the message at the end was shown already
     private static PowerManager.WakeLock awake; // else the phone dozes off in the middle of a photo
     private static final List<Uri> made = new ArrayList<Uri>();
-    private static Runnable listener;
+    private static volatile Runnable listener;
 
     // Photos come in batches; all up to this one are to be left undone, because somebody said stop.
     private static volatile int stopped;
@@ -48,6 +48,11 @@ public final class WorkService extends Service {
 
     static void setListener(Runnable next) {
         listener = next;
+    }
+
+    /** Is the app on the screen? (Then the phone gives it its quick cores.) */
+    static boolean onScreen() {
+        return listener != null;
     }
 
     static boolean busy() {
@@ -125,6 +130,7 @@ public final class WorkService extends Service {
             problem = "";
             told = false;
             made.clear();
+            new Prefs(context).setStoppedShort(0); // somebody picks again: that was seen
             tellLost(context);
         }
         Intent intent = new Intent(context, WorkService.class);
@@ -308,7 +314,9 @@ public final class WorkService extends Service {
             failed = all - made.size();
             problem = "The phone stopped this work after a few hours. Open Cloak and pick the rest again.";
             told = true;
-            new Prefs(this).setOwed(0); // they are told here
+            Prefs prefs = new Prefs(this);
+            prefs.setOwed(0); // they are told here
+            prefs.setStoppedShort(failed); // and on the screen, should the app be gone by then
             Notices.ready(this, made.size(), failed, problem);
             changed();
         }

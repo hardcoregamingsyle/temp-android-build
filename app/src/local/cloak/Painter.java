@@ -43,10 +43,13 @@ final class Painter {
     private static final int STOPPED = 4;
     private static final String FOLDER = "looks/";
     // Phones with less memory than this leave out the AIs the recipe names after "small=".
+    private static final long MUCH = 6_000_000_000L; // (one kill on such a phone may have been anything)
     private static final long SMALL = 3300L * 1000 * 1000;
 
     // One photo at a time, whoever asks, in the order they came. It guards what follows.
     private static final ReentrantLock TURN = new ReentrantLock(true);
+    private static volatile Progress inHand; // whose photo is being worked on
+    private static boolean spared; // an AI was left out of the ones awake
     private static boolean ready; // the C code is loaded
     private static long spot; // 0 = the AIs are not there yet
     private static String recipe; // how many looks, how large a step, and so on
@@ -79,6 +82,7 @@ final class Painter {
         lookBack(context);
         // Should Android end the app for memory while this goes on, the next time knows.
         Prefs prefs = new Prefs(context);
+        inHand = progress;
         prefs.setPaintingPid(android.os.Process.myPid());
         int said;
         try {
@@ -91,6 +95,10 @@ final class Painter {
                     CHANCE.nextLong(), progress);
         } finally {
             prefs.setPaintingPid(0);
+            inHand = null;
+        }
+        if (said == FINE && !spared) {
+            prefs.clearMemoryKills(); // with all its AIs it went well: that once was something else
         }
         if (said == STOPPED) {
             throw new Stopped();
@@ -139,20 +147,23 @@ final class Painter {
         try {
             StringBuilder rest = new StringBuilder();
             String[] names = new String[0];
-            List<String> spared = Collections.emptyList();
+            List<String> left = Collections.emptyList();
             for (String word : text(context, FOLDER + "recipe.txt").trim().split(";")) {
                 if (word.startsWith("ais=")) {
                     names = word.substring(4).split("\\+");
                 } else if (word.startsWith("small=")) {
-                    spared = Arrays.asList(word.substring(6).split("\\+"));
+                    left = Arrays.asList(word.substring(6).split("\\+"));
                 } else {
                     rest.append(rest.length() == 0 ? "" : ";").append(word);
                 }
             }
             boolean little = little(context);
+            spared = false;
             fine = names.length > 0;
             for (String name : names) {
-                if (fine && !(little && spared.contains(name))) {
+                if (little && left.contains(name)) {
+                    spared = true;
+                } else if (fine) {
                     said = add(next, context.getAssets(), FOLDER + "look_" + name + ".onnx");
                     fine = said == FINE;
                 }
@@ -169,7 +180,7 @@ final class Painter {
         spot = next;
     }
 
-    /** Did Android end Cloak for memory while it was at work? Then this phone is a little one after all. */
+    /** Did Android end Cloak for memory while it was at work? Then this phone may be a little one after all. */
     static void lookBack(Context context) {
         Prefs prefs = new Prefs(context);
         int pid = prefs.paintingPid();
@@ -182,21 +193,45 @@ final class Painter {
         }
         List<ApplicationExitInfo> ends = context.getSystemService(ActivityManager.class)
                 .getHistoricalProcessExitReasons(null, pid, 1);
-        if (!ends.isEmpty() && (ends.get(0).getReason() == ApplicationExitInfo.REASON_LOW_MEMORY
-                || ends.get(0).getReason() == ApplicationExitInfo.REASON_SIGNALED
-                && ends.get(0).getStatus() == OsConstants.SIGKILL)) {
-            prefs.setShortOfMemory(true);
+        if (ends.isEmpty()) {
+            return;
+        }
+        int why = ends.get(0).getReason();
+        // Where the phone can say "for memory", a plain kill was for something else.
+        if (why == ApplicationExitInfo.REASON_LOW_MEMORY
+                || why == ApplicationExitInfo.REASON_SIGNALED && ends.get(0).getStatus() == OsConstants.SIGKILL
+                && !ActivityManager.isLowMemoryKillReportSupported()) {
+            prefs.addMemoryKill();
         }
     }
 
-    /** A phone that cannot give one app much memory. */
-    static boolean little(Context context) {
+    /** A phone that cannot give one app much memory, going by its size. */
+    static boolean small(Context context) {
         if (!android.os.Process.is64Bit()) {
             return true;
         }
+        return memory(context) < SMALL;
+    }
+
+    /** Small by its size, or Android ended the app for memory: once, or twice on a phone with much of it. */
+    static boolean little(Context context) {
+        if (small(context)) {
+            return true;
+        }
+        return new Prefs(context).memoryKills() >= (memory(context) < MUCH ? 1 : 2);
+    }
+
+    private static long memory(Context context) {
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
-        return memory.totalMem < SMALL || new Prefs(context).shortOfMemory();
+        return memory.totalMem;
+    }
+
+    /** The phone stopped `whose` work: should it end the app now, that says nothing about memory. */
+    static void letGo(Context context, Progress whose) {
+        if (inHand == whose) {
+            new Prefs(context).setPaintingPid(0);
+        }
     }
 
     private static PlainException tooLittleMemory() {

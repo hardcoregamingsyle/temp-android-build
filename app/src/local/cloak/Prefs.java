@@ -120,6 +120,15 @@ final class Prefs {
         store.edit().putInt("owed", count).commit();
     }
 
+    /** Picked photos the phone stopped the work over, until that was on the screen. */
+    int stoppedShort() {
+        return store.getInt("stoppedShort", 0);
+    }
+
+    void setStoppedShort(int count) {
+        store.edit().putInt("stoppedShort", count).commit();
+    }
+
     // ---- times the phone could not do a camera photo ----
 
     /** One more time it was the phone, not this photo; returns how often in a row that is now. */
@@ -155,18 +164,24 @@ final class Prefs {
         store.edit().putInt("painting", pid).commit();
     }
 
-    /** Android ended the app for memory while it was at work. */
-    boolean shortOfMemory() {
-        return store.getBoolean("shortOfMemory", false);
+    /** How often Android ended the app for memory while it was at work, since it last went well with all AIs. */
+    int memoryKills() {
+        return store.getInt("memoryKills", 0);
     }
 
-    void setShortOfMemory(boolean yes) {
-        store.edit().putBoolean("shortOfMemory", yes).commit();
+    void addMemoryKill() {
+        store.edit().putInt("memoryKills", memoryKills() + 1).commit();
+    }
+
+    void clearMemoryKills() {
+        if (store.contains("memoryKills")) {
+            store.edit().remove("memoryKills").commit();
+        }
     }
 
     /** A new version may need less: what was learnt about the phone is learnt again. */
     void forgetPhone() {
-        store.edit().remove("pace").remove("shortOfMemory").apply();
+        store.edit().remove("pace").remove("memoryKills").remove("painting").commit();
     }
 
     // ---- camera photos that could not be done: said on the screen as well ----
@@ -189,8 +204,9 @@ final class Prefs {
         store.edit().putInt("missed", missed() + 1).commit();
     }
 
-    void clearMissed() {
-        store.edit().remove("missed").commit();
+    /** So many of them were on the screen. */
+    void forgetMissed(int shown) {
+        store.edit().putInt("missed", Math.max(0, missed() - shown)).commit();
     }
 
     // ---- messages ----
@@ -220,8 +236,8 @@ final class Prefs {
                 JSONObject entry = new JSONObject();
                 entry.put("uri", made.uri);
                 entry.put("created", made.created);
-                if (made.light) {
-                    entry.put("light", true);
+                if (made.less.length() > 0) {
+                    entry.put("less", made.less);
                 }
                 next.put(entry);
                 JSONArray old = new JSONArray(store.getString("history", "[]"));
@@ -243,7 +259,7 @@ final class Prefs {
             for (int i = 0; i < array.length(); i++) {
                 JSONObject entry = array.getJSONObject(i);
                 list.add(new Made(entry.optString("uri", ""), entry.optLong("created", 0),
-                        entry.optBoolean("light", false)));
+                        entry.optString("less", "")));
             }
         } catch (JSONException ignored) {
             // Show what could be read.
@@ -255,16 +271,16 @@ final class Prefs {
     static final class Made {
         final String uri;
         final long created;
-        final boolean light; // got fewer looks than usual: protected less well
+        final String less; // "", or what this copy got less of
 
         Made(String uri, long created) {
-            this(uri, created, false);
+            this(uri, created, "");
         }
 
-        Made(String uri, long created, boolean light) {
+        Made(String uri, long created, String less) {
             this.uri = uri;
             this.created = created;
-            this.light = light;
+            this.less = less;
         }
     }
 }
