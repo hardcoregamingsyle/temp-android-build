@@ -658,7 +658,8 @@ def covered(api, folder):
     for n in picker_spots(2):
         n.tap()
     wait(r"^(add|done|select)\b", seconds=20).tap()
-    check("and picking on from there does not wipe it", wait("2 photos could not be protected", seconds=EACH, scrolling=True))
+    to_top()  # (it is said there; a wait that scrolls would walk away from it)
+    check("and picking on from there does not wipe it", wait("2 photos could not be protected", seconds=EACH))
     arrived(before, 1, EACH)  # (nothing of this is to be at work when the next part counts)
 
 
