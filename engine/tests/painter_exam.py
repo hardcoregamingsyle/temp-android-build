@@ -80,9 +80,11 @@ class Given:
     def __init__(self, words):
         self.file, ais = (w.split("=", 1)[1] for w in words.split(";"))
         self.met = ais.split("+")
+        # a folder instead of a file: the copies are named like their photos, and the seed tells which photo is asked for
+        self.named = {zlib.crc32(p.stem.encode()): p for p in Path(self.file).glob("*.jpg")} if Path(self.file).is_dir() else None
 
     def paint(self, rgb, more, seed):
-        done = np.asarray(Image.open(self.file).convert("RGB"))
+        done = np.asarray(Image.open(self.file if self.named is None else self.named[seed]).convert("RGB"))
         assert done.shape == rgb.shape, (done.shape, rgb.shape)
         return done
 

@@ -1,0 +1,92 @@
+name: phone exam
+# How strong is the app itself? The signed app protects the exam's photos on virtual phones; then the AIs are asked about
+# the copies, as painter_exam.py asks them.
+on:
+  workflow_dispatch:
+    inputs:
+      parts:
+        description: 'JSON list, one entry per virtual phone: [{"api":"36","kind":"google_apis","skip":20}]'
+        required: true
+      photos:
+        description: 'photos on every phone'
+        default: '12'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  phone:
+    name: phone ${{ matrix.api }} from ${{ matrix.skip }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.parts) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ready
+        with:
+          people: true
+          crowd: true
+      - run: pip install --quiet pillow-heif==1.9.0
+      - name: The signed app file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          run="$(tr -dc '0-9' < signed/from_run)"
+          gh run download "$run" --repo "$REPO" --name apk --dir apk
+          python3 -I ci/put_signature.py apk/aligned.apk signed/cloak.sig apk/cloak.apk
+          BT="$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          "$BT/apksigner" verify apk/cloak.apk
+      - name: The exam's photos
+        run: |
+          python3 -I ci/get_practice.py exam exam 100
+          cd engine && python -u tests/painter_masks.py ../exam threads=4
+        env:
+          PYTHONWARNINGS: ignore
+      - name: Get a virtual phone
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
+          IMAGE="system-images;android-${{ matrix.api }};${{ matrix.kind }};x86_64"
+          "$TOOLS/sdkmanager" --install emulator platform-tools "$IMAGE" < /dev/null | grep -v -E "^\[|^$" | tail -n 5
+          echo no | "$TOOLS/avdmanager" create avd --force -n phone -k "$IMAGE" -d pixel_6
+          printf 'hw.keyboard=yes\nhw.ramSize=4096\nhw.cpu.ncore=4\ndisk.dataPartition.size=6G\n' >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Switch it on
+        run: |
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+            -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.txt 2>&1 &
+          timeout 120 adb wait-for-device
+          for i in $(seq 1 180); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 2
+          done
+          adb shell getprop sys.boot_completed | grep -q 1 || { tail -n 30 emulator.txt; exit 1; }
+          sleep 15
+      - name: The app protects them
+        run: python test/phone_batch.py apk/cloak.apk seen exam ${{ matrix.skip }} "$PHOTOS"
+        env:
+          PHOTOS: ${{ inputs.photos }}
+          PYTHONWARNINGS: ignore
+      - name: Ask the AIs about the copies
+        run: |
+          adb emu kill || true
+          AIS=$(unzip -p apk/cloak.apk assets/looks/recipe.txt | tr ';' '\n' | sed -n 's/^ais=//p')
+          cd engine && python -u tests/painter_exam.py ../exam ../out "painters=phone:given=../seen/phone;ais=$AIS" skip=${{ matrix.skip }} "photos=$PHOTOS" travels=nothing,app_upload threads=4
+        env:
+          PHOTOS: ${{ inputs.photos }}
+          PYTHONWARNINGS: ignore
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: phone-exam-${{ matrix.api }}
+          path: out/*.json
+          retention-days: 5
