@@ -424,7 +424,7 @@ int spot_add(spot *s, const void *data, size_t size) {
 }
 
 int spot_read(const char *words, spot_recipe *how) {
-    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f, .guide = 0, .fit = 0, .moves = 1};
+    *how = (spot_recipe){.looks = 96, .together = 1, .rate = 0.4f, .slow = 0.3f, .keep = 0.8f, .plain = 0.2f, .blur = 1.0f, .wide = 0.0f, .guide = 0, .fit = 0, .moves = 1, .rare = 1};
     while (*words) {
         char name[16];
         float v;
@@ -442,6 +442,7 @@ int spot_read(const char *words, spot_recipe *how) {
         else if (!strcmp(name, "guide")) how->guide = v > 0;
         else if (!strcmp(name, "fit")) how->fit = v > 0;
         else if (!strcmp(name, "moves")) how->moves = v > 0;
+        else if (!strcmp(name, "rare")) how->rare = at_least(at_most((int)v, 8), 1);
         else if (strcmp(name, "asked") && strcmp(name, "scraps") && strcmp(name, "drown")) return 0;
         words += n + (words[n] == ';');
     }
@@ -1290,17 +1291,23 @@ int spot_paint(spot *s, uint8_t *rgba, int width, int height, size_t stride, flo
         if (answer != SPOT_FINE) goto out;
         if (told && told(who, 0, how->looks)) { answer = SPOT_STOPPED; goto out; }
     }
-    /* the AIs that take turns making noise: not the guide, nor one that can only say where people are */
-    int painters[MOST_EYES], painting = 0;
+    /* the AIs that take turns making noise: not the guide, nor one that can only say where people are. A round is every
+       cut-out AI `rare` times over, then every finder of people once */
+    int painters[MOST_EYES], painting = 0, finders[MOST_EYES], finding = 0;
     for (int i = how->guide && s->count > 1; i < s->count; i++)
-        if (s->eyes[i].paints) painters[painting++] = i;
-    if (!painting) { snprintf(s->why, sizeof s->why, "no AI here makes noise"); answer = SPOT_BROKEN; goto out; }
+        if (s->eyes[i].paints) {
+            if (s->eyes[i].finds) finders[finding++] = i;
+            else painters[painting++] = i;
+        }
+    if (!painting && !finding) { snprintf(s->why, sizeof s->why, "no AI here makes noise"); answer = SPOT_BROKEN; goto out; }
+    int cutting = painting * at_least(how->rare, 1), lap = cutting + finding;
     float wide = how->fit ? how->wide * larger_than_a_piece(&c) : how->wide;
     int together = at_most(how->together, how->looks), steps = how->looks / together;
     for (int step = 0; step < steps; step++) {
         for (int k = 0; k < together; k++) {
             int look = step * together + k;
-            const eye *e = &s->eyes[painters[look % painting]];
+            int turn = look % lap;
+            const eye *e = &s->eyes[turn < cutting ? painters[turn % painting] : finders[turn - cutting]];
             view v = another_view(&c, e, how->plain, wide, how->moves, &seed);
             answer = one_look(s, &t, &c, e, &v, 0, &seed);
             if (answer != SPOT_FINE) goto out;

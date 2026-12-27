@@ -526,8 +526,9 @@ def main():
     if guided and names[0] not in finders:
         raise SystemExit("guide=1: the first AI has to be one that finds people by itself")
     taking_turns = [n for i, n in enumerate(names) if n in finders and not (guided and i == 0)]
-    if taking_turns and (goals.get("asked") or goals.get("scraps") or goals.get("drown", 1.0) == 0 or "fdrown" in words):
-        raise SystemExit(f"{taking_turns} take turns, and a finder's look on the phone only drowns its inner picture: asked, scraps, drown=0 and fdrown "
+    if taking_turns and (goals.get("scraps") or goals.get("drown", 1.0) == 0 or "fdrown" in words):
+        # (asked= is for the cut-out AIs; a finder on the phone only drowns its inner picture, as fasked=0 does in painter_spot.py)
+        raise SystemExit(f"{taking_turns} take turns, and a finder's look on the phone only drowns its inner picture: scraps, drown=0 and fdrown "
                          "would be quietly left out there (make it the guide, or drop these words)")
     folder.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(3)

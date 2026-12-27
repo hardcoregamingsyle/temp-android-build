@@ -22,6 +22,7 @@ typedef struct {
     int guide;      /* 0; 1: the first AI only says where people are, and no look is spent on it */
     int fit;        /* 0; 1: wide counts only for people who are larger than a piece (half of the longer side), more the larger they are */
     int moves;      /* 1: of the looks at an edited photo some are turned a little or framed, as apps and screenshots do */
+    int rare;       /* 1: the cut-out AIs take so many turns for each turn of a finder that takes turns (1: all alike) */
 } spot_recipe;
 
 /* Nothing learned here: the AIs come one by one, as the bytes of their files. */
